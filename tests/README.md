@@ -72,7 +72,7 @@ git archive --format=zip --output=../ultimate-rag-runtime.zip HEAD
 python -m zipfile -l ../ultimate-rag-runtime.zip
 ```
 
-Verify the archive contains no `data/` or `tests/`. Start it from a clean directory using `python main.py`. Check that the workspace loads and both `/diagnostics` and `/api/retrieve` return 404. Keep changes on dev until the owner approves merging to main. The sample alone does not justify release.
+Verify the archive contains no `data/` or `tests/`. Start it from a clean directory using `python main.py`. Check that the workspace loads and both `/diagnostics` and `/api/retrieve` return 404. For future releases, review the benchmark scope and verify the runtime archive before merging.
 
 ## External benchmarks
 

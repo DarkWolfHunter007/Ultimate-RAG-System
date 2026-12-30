@@ -1,11 +1,9 @@
 import os
 import json
-import logging
 from typing import Any, Optional, Literal
-import tempfile
+from core.storage import save_json
 from pydantic import BaseModel, Field
 
-logger = logging.getLogger(__name__)
 
 CONFIG_FILE_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "system_config.json")
 
@@ -82,8 +80,9 @@ class ConfigManager:
                     if not data.get("openrouter_api_key"):
                         data["openrouter_api_key"] = os.getenv("OPENROUTER_API_KEY", "")
                     return SystemConfig(**data)
-            except Exception as e:
-                logger.warning(f"Could not load config file ({e}). Initializing default config.")
+            except (OSError, ValueError, TypeError, AttributeError):
+                # Validation messages may include credentials. Preserve the original file.
+                raise RuntimeError(f"Cannot read {self.file_path}. Repair or restore it before starting.") from None
 
         self.config = SystemConfig()
         self._save_to_file()
@@ -93,10 +92,7 @@ class ConfigManager:
         data = self.config.model_dump()
         if data["openrouter_api_key"] == os.getenv("OPENROUTER_API_KEY"):
             data["openrouter_api_key"] = ""
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=os.path.dirname(self.file_path),
-                                         delete=False) as tmp:
-            json.dump(data, tmp, indent=2)
-        os.replace(tmp.name, self.file_path)
+        save_json(self.file_path, data)
 
     def update_config(self, updates: dict[str, Any]) -> SystemConfig:
         current_dict = self.config.model_dump()
@@ -111,18 +107,11 @@ class ConfigManager:
         return self.config
 
     def add_model(self, model: CustomModel) -> SystemConfig:
-        m = next((m for m in self.config.custom_models if m.id == model.id), None)
-        if m:
-            m.name, m.provider, m.type = model.name, model.provider, model.type
-        else:
-            self.config.custom_models.append(model)
-        self._save_to_file()
-        return self.config
+        models = [m for m in self.config.custom_models if m.id != model.id]
+        return self.update_config({"custom_models": [*models, model]})
 
     def remove_model(self, model_id: str) -> SystemConfig:
-        self.config.custom_models = [m for m in self.config.custom_models if m.id != model_id]
-        self._save_to_file()
-        return self.config
+        return self.update_config({"custom_models": [m for m in self.config.custom_models if m.id != model_id]})
 
     def reset_config(self, clear_credentials=False, clear_custom_models=False, keep_embedding=False):
         defaults = SystemConfig()

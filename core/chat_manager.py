@@ -1,10 +1,10 @@
 import os
 import json
 import time
-import logging
+from uuid import uuid4
+from core.storage import save_json
 from typing import Any, Optional
 
-logger = logging.getLogger(__name__)
 
 CHAT_FILE_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "chat_sessions.json")
 
@@ -19,17 +19,20 @@ class ChatManager:
         if os.path.exists(self.file_path):
             try:
                 with open(self.file_path, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.warning(f"Could not load chat sessions ({e}). Initializing empty store.")
+                    chats = json.load(f)
+                if not isinstance(chats, dict) or any(
+                    not isinstance(c, dict) or not isinstance(c.get("messages"), list)
+                    for c in chats.values()
+                ):
+                    raise ValueError("Invalid chat history")
+                return chats
+            except (OSError, ValueError) as exc:
+                raise RuntimeError(f"Cannot read {self.file_path}. Repair or restore it before starting.") from exc
         return {}
 
-    def _save_chats(self) -> None:
-        try:
-            with open(self.file_path, "w", encoding="utf-8") as f:
-                json.dump(self.chats, f, indent=2)
-        except Exception as e:
-            logger.error(f"Failed to save chat sessions ({self.file_path}): {e}")
+    def _commit(self, chats):
+        save_json(self.file_path, chats)
+        self.chats = chats
 
     def list_chats(self) -> list[dict[str, Any]]:
         return sorted(
@@ -49,7 +52,7 @@ class ChatManager:
         )
 
     def create_chat(self, title: Optional[str] = None) -> dict[str, Any]:
-        chat_id = f"chat_{int(time.time() * 1000)}"
+        chat_id = f"chat_{uuid4().hex}"
         if not title:
             title = f"Chat Session #{len(self.chats) + 1}"
 
@@ -59,8 +62,7 @@ class ChatManager:
             "created_at": time.time(),
             "messages": []
         }
-        self.chats[chat_id] = chat_data
-        self._save_chats()
+        self._commit({**self.chats, chat_id: chat_data})
         return chat_data
 
     def get_chat(self, chat_id: str) -> Optional[dict[str, Any]]:
@@ -68,28 +70,23 @@ class ChatManager:
 
     def delete_chat(self, chat_id: str) -> bool:
         if chat_id in self.chats:
-            del self.chats[chat_id]
-            self._save_chats()
+            self._commit({k: v for k, v in self.chats.items() if k != chat_id})
             return True
         return False
 
-    def add_message(self, chat_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        if chat_id not in self.chats:
-            self.create_chat()
-
-        chat = self.chats[chat_id]
-        message["timestamp"] = time.time()
-        chat["messages"].append(message)
-
-        # Auto-update title from first user query
-        if len(chat["messages"]) == 1 and message.get("role") == "user":
-            user_text = message.get("content", "").strip()
-            if user_text:
-                chat["title"] = user_text[:35] + ("..." if len(user_text) > 35 else "")
-
-        self._save_chats()
+    def add_messages(self, chat_id: str, *messages: dict[str, Any]) -> dict[str, Any]:
+        previous = self.chats[chat_id]
+        additions = [dict(m, timestamp=time.time()) for m in messages]
+        chat = {**previous, "messages": previous["messages"] + additions}
+        if not previous["messages"] and additions and additions[0]["role"] == "user":
+            text = additions[0]["content"].strip()
+            if text:
+                chat["title"] = text[:35] + ("..." if len(text) > 35 else "")
+        self._commit({**self.chats, chat_id: chat})
         return chat
 
+    def add_message(self, chat_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        return self.add_messages(chat_id, message)
+
     def clear_all(self) -> None:
-        self.chats = {}
-        self._save_chats()
+        self._commit({})

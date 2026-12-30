@@ -1,10 +1,19 @@
-# Ultimate RAG System
+# Ultimate RAG System v1.5.0
+
+[Release notes](CHANGELOG.md) · [Upgrade and rollback](#upgrade-and-rollback) · [Diagnostics](#diagnostics)
 
 Built by [Allen MT Maliyil](https://github.com/DarkWolfHunter007).
 
 Upload documents, retrieve relevant passages and ask questions with OpenRouter or Ollama.
 The app stores documents, vectors, configuration and chat history under `data/`.
 Run it from the project root as a single local user. There is no login or tenant isolation.
+
+## Upgrade and rollback
+
+1. Stop the running server. Copy the entire `data/` directory to a private backup outside the checkout. It contains credentials, conversations, uploaded documents and Chroma storage.
+2. Install v1.5.0 in a fresh directory and virtual environment. Copy the backed-up data into the new project root. Never point two running servers at the same database.
+3. Run `python main.py --version`, then start the server. Verify a saved chat, a keyword lookup and a known source page. Keep the original embedding model for an existing index.
+4. If startup reports unreadable settings or chats, restore the affected JSON file from backup. To roll back, stop the new server and restart the previous version with an untouched copy of the original data.
 
 ## Choose the build
 
@@ -93,9 +102,19 @@ proxy and certificate settings. Install `httpx[socks]` separately if you use SOC
 
 Open the execution breakdown beneath an answer to inspect the request ID, actual stage times, retrieval fallbacks and errors. Local timing works without a tracing account. The [development guide](https://github.com/DarkWolfHunter007/Ultimate-RAG-System/blob/dev/tests/README.md#benchmark-suite-and-trace-diagnostics) covers upload diagnostics, trace export and the [benchmark suite](https://github.com/DarkWolfHunter007/Ultimate-RAG-System/blob/dev/tests/benchmarks/README.md).
 
-## Changes awaiting review on dev
+## What changed in v1.5.0
 
 Settings now reach the router and retriever together. Upload failures preserve existing documents.
 Rank fusion honors disabled channels and resets ranks for each query variation. Parent text is shown once and matches the evidence passed to the model.
 Batch and streaming requests share answer preparation and save completed conversations.
 The [test guide](https://github.com/DarkWolfHunter007/Ultimate-RAG-System/blob/dev/tests/README.md) records known limitations and describes how to build the runtime archive.
+
+
+## Known limitations
+
+Scans with a selectable footer can bypass OCR. Similar records can be confused during generation. Check identifiers, dates and numbers against the source passages.
+On BEIR SciFact, equal-weight hybrid retrieval reached 0.69136 nDCG@10 and 84.27% Recall@10 before diversity selection. These figures cover document retrieval on that dataset. They do not predict answer accuracy on your own files.
+
+## Development
+
+Use a separate checkout of `dev` for diagnostics. Run `python -m unittest discover -s tests -v` and `node --check ui/static/app.js` before merging. Live OCR is opt-in. For a clean runtime ZIP, run `git archive --format=zip --output=../ultimate-rag-v1.5.0.zip HEAD` from the release commit. The repository retains test sources for contributors.

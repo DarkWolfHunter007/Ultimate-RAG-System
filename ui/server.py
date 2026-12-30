@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 
 from core.config_manager import SystemConfig, CustomModel
 from core.chat_manager import ChatManager
+from core.version import VERSION
 from core.adaptive_engine import AdaptiveEngine
 from ingestion.multi_parser import parse_file
 from ingestion.semantic_chunker import SemanticChunker
@@ -59,7 +60,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Ultimate-RAG-System API", version="1.0.1", lifespan=lifespan)
+app = FastAPI(title="Ultimate-RAG-System API", version=VERSION, lifespan=lifespan)
 
 class QueryRequest(BaseModel):
     query: str
@@ -554,14 +555,17 @@ def _history(req):
 def _save_answer(req, result):
     if not req.chat_id or chat_mgr.get_chat(req.chat_id) is None:
         return
-    chat_mgr.add_message(req.chat_id, {"id": uuid4().hex, "role": "user", "content": req.query})
-    chat_mgr.add_message(req.chat_id, {
+    chat_mgr.add_messages(req.chat_id, {"id": uuid4().hex, "role": "user", "content": req.query}, {
         "id": uuid4().hex, "role": "assistant", "content": result["answer"],
         **{k: result[k] for k in ("contexts", "telemetry", "metrics", "model", "provider")}
     })
 
 
 def query_error(trace, exc):
+    if isinstance(exc, OSError):
+        return JSONResponse(status_code=500, content={
+            "detail": "Storage error. Check available disk space and write permissions.",
+            "telemetry": trace.failure(exc)})
     upstream = isinstance(exc, (RuntimeError, httpx.HTTPError))
     details = str(exc) if isinstance(exc, RuntimeError) else "Query failed. Check the execution breakdown."
     return JSONResponse(status_code=502 if upstream else 500,
@@ -574,9 +578,9 @@ async def query_rag(req: QueryRequest):
     trace = TelemetryLogger()
     try:
         result = await adaptive_engine.execute_rag_pipeline(req.query, chat_history=history, telemetry=trace)
+        _save_answer(req, result)
     except Exception as exc:
         return query_error(trace, exc)
-    _save_answer(req, result)
     return result
 
 
@@ -599,5 +603,5 @@ async def serve_index():
     index_file = os.path.join(static_dir, "index.html")
     if os.path.exists(index_file):
         with open(index_file, "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
+            return HTMLResponse(content=f.read().replace("{{VERSION}}", VERSION))
     return HTMLResponse(content="<h1>Ultimate RAG System Dashboard</h1>")

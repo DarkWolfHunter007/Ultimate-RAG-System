@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ultimate RAG System - Conversational AI & Settings</title>
-  <link rel="stylesheet" href="/static/style.css?v=26.0">
+  <title>Ultimate RAG System v{{VERSION}}</title>
+  <link rel="stylesheet" href="/static/style.css?v={{VERSION}}">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <!-- Markdown Parser for Pretty Formatting -->
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -351,7 +351,7 @@
                 </div>
 
                 <div class="about-desc">
-                  <strong style="color: var(--text-main);">Ultimate-RAG-System v1.0.1 (Patch Release)</strong> is an enterprise-grade self-adapting conversational RAG platform featuring a ChatGPT-style UI layout, Word (.docx) support, RAG-Fusion multi-query expansion, Self-RAG corrective refinement, and microsecond telemetry waterfalls.
+                  <strong style="color: var(--text-main);">Ultimate RAG System v{{VERSION}}</strong> searches uploaded documents using keyword and vector retrieval. Inspect the source passages and execution breakdown under each answer. Scanned documents require an OXR service.
                 </div>
               </div>
             </div>
@@ -364,6 +364,6 @@
 
   </div>
 
-  <script src="/static/app.js?v=25.0"></script>
+  <script src="/static/app.js?v={{VERSION}}"></script>
 </body>
 </html>

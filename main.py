@@ -9,12 +9,16 @@ import logging.config
 sys.path.insert(0, os.path.dirname(__file__))
 
 
+from core.version import VERSION
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
         description="Ultimate-RAG-System Server",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument("--version", action="version", version=f"Ultimate RAG System v{VERSION}")
     parser.add_argument(
         "--debug", "-d",
         action="store_true",
@@ -84,7 +88,7 @@ def run_server(args: argparse.Namespace) -> None:
     """Orchestrate startup: logging → server launch."""
     setup_logging(debug=args.debug)
 
-    print(f"🚀 [Starting] Ultimate-RAG-System Server on http://{args.host}:{args.port} ...")
+    print(f"🚀 [Starting] Ultimate RAG System v{VERSION} on http://{args.host}:{args.port} ...")
 
     uvicorn.run(
         "ui.server:app",

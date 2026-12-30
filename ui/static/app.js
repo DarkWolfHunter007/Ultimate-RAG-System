@@ -304,10 +304,11 @@ document.addEventListener("DOMContentLoaded", () => {
   async function createNewChat() {
     try {
       const res = await fetch("/api/chats", { method: "POST" });
+      if (!res.ok) throw new Error("Could not save the new chat.");
       const newChat = await res.json();
       activeChatId = newChat.id;
       await loadChats();
-      selectChat(newChat.id);
+      await selectChat(newChat.id);
     } catch (err) {
       showToast("Error creating chat: " + err.message, "error");
     }
@@ -321,6 +322,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch(`/api/chats/${chatId}`);
       if (!res.ok) return;
       const chat = await res.json();
+      if (activeChatId !== chatId) return;
       renderChatMessages(chat.messages || []);
       loadChats();
     } catch (err) {
@@ -332,7 +334,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const shouldConfirm = !currentConfig || currentConfig.confirm_deletion !== false;
     if (shouldConfirm && !confirm("Are you sure you want to delete this conversation session?")) return;
     try {
-      await fetch(`/api/chats/${chatId}`, { method: "DELETE" });
+      const response = await fetch(`/api/chats/${chatId}`, { method: "DELETE" });
+      if (!response.ok) throw new Error("Chat was not deleted.");
       if (activeChatId === chatId) activeChatId = null;
       loadChats();
       showToast("Chat session deleted.", "info");
@@ -565,6 +568,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!query || btnSearch.disabled) return;
 
     if (!activeChatId) await createNewChat();
+    if (!activeChatId) return;
     const requestChat = activeChatId;
 
     // Immediately display user message bubble
