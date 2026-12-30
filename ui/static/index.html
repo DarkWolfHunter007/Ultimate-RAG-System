@@ -8,6 +8,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <!-- Markdown Parser for Pretty Formatting -->
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 </head>
 <body>
 
@@ -144,7 +145,7 @@
               </div>
               
               <div class="form-group">
-                <label for="providerSelect">Default API Provider</label>
+                <label for="providerSelect">Chat model provider</label>
                 <select id="providerSelect" class="form-control">
                   <option value="openrouter">OpenRouter API</option>
                   <option value="ollama">Local Ollama</option>
@@ -301,8 +302,8 @@
 
                 <div class="toggle-row">
                   <div>
-                    <strong>Strict Evidence Enforcement</strong>
-                    <div class="toggle-desc">Refuses to answer if retrieved chunks do not contain sufficient evidence.</div>
+                    <strong>Evidence review</strong>
+                    <div class="toggle-desc">Retries once when answer vocabulary has low overlap with the sources. Check the excerpts for accuracy.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="toggleStrict" checked><span class="slider"></span></label>
                 </div>
@@ -319,7 +320,7 @@
               <div style="margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--bg-card-border);">
                 <h4 style="color: #ff5555; margin-bottom: 0.5rem;">⚠️ Danger Zone</h4>
                 <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
-                  <button id="btnClearIndex" class="btn-danger">🗑️ Clear Vector & BM25 Corpus Index</button>
+                  <button id="btnClearIndex" class="btn-danger">🗑️ Delete uploaded files and clear indexes</button>
                   <button id="btnResetConfig" class="btn-secondary" style="color: #ffaa00; border-color: rgba(255, 170, 0, 0.4);">🔑 Clear Credentials & Reset Config JSON</button>
                 </div>
               </div>

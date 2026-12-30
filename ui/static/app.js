@@ -176,7 +176,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch("/api/config");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      currentConfig = await res.json();
+      currentConfig = await readSettings(res);
       renderConfigUI(currentConfig);
     } catch (err) {
       console.error("Failed to load config:", err);
@@ -244,6 +244,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(`/api/documents/${encodeURIComponent(filename)}`, { method: "DELETE" });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.detail);
       showToast(data.message, "info");
       loadDocuments();
       loadStats();
@@ -397,17 +398,10 @@ document.addEventListener("DOMContentLoaded", () => {
       // Collapsible Metrics & Telemetry Breakdown Drawer
       let metricsHTML = "";
       if (m.metrics || m.telemetry) {
-        const faith = m.metrics?.faithfulness ?? 0.95;
-        const prec = m.metrics?.context_precision ?? 0.90;
-        const rec = m.metrics?.context_recall ?? 0.88;
-
-        const faithClass = faith >= 0.8 ? 'high' : (faith >= 0.6 ? 'medium' : 'low');
-        const precClass = prec >= 0.8 ? 'high' : (prec >= 0.6 ? 'medium' : 'low');
-        const recClass = rec >= 0.8 ? 'high' : (rec >= 0.6 ? 'medium' : 'low');
-
+        const percent = x => Number.isFinite(x) ? Math.round(x * 100) + "%" : "—";
         const modelName = m.model || (currentConfig?.llm_model || 'Gemini 2.0 Flash');
         const providerName = (m.provider || currentConfig?.provider || 'openrouter').toUpperCase();
-        const modeStr = currentConfig ? `Hybrid (α=${currentConfig.hybrid_alpha})` : 'Hybrid';
+        const modeStr = escapeHtml(m.telemetry?.spans?.find(s => s.name === "Retrieval settings")?.details || "Unrecorded");
         const totalMs = m.telemetry?.total_latency_ms || 0;
 
         const colors = ['#00f2fe', '#c084fc', '#34d399', '#fbbf24', '#f87171', '#38bdf8'];
@@ -443,12 +437,12 @@ document.addEventListener("DOMContentLoaded", () => {
               <div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 1px solid var(--bg-card-border); padding-bottom: 0.55rem; margin-bottom: 0.75rem; font-size: 0.78rem; flex-wrap: wrap; gap: 0.4rem;">
                 <span style="color:var(--accent-cyan); font-weight:700;">🤖 Model: ${escapeHtml(modelName)}</span>
                 <span style="color:var(--text-muted);">Provider: <strong style="color:var(--text-main);">${escapeHtml(providerName)}</strong> | Mode: <strong style="color:var(--text-main);">${modeStr}</strong></span>
-                <span class="opik-badge">👁️ Opik Traced</span>
               </div>
+              <div>Word overlap only. These values cannot verify factual accuracy.</div>
               <div class="metrics-grid">
-                <div class="metric-box"><div class="metric-val ${faithClass}">${(faith * 100).toFixed(0)}%</div><div class="metric-label">Faithfulness</div></div>
-                <div class="metric-box"><div class="metric-val ${precClass}">${(prec * 100).toFixed(0)}%</div><div class="metric-label">Precision</div></div>
-                <div class="metric-box"><div class="metric-val ${recClass}">${(rec * 100).toFixed(0)}%</div><div class="metric-label">Recall</div></div>
+                <div class="metric-box"><div class="metric-val">${percent(m.metrics?.faithfulness)}</div><div class="metric-label">Answer words in sources</div></div>
+                <div class="metric-box"><div class="metric-val">${percent(m.metrics?.context_precision)}</div><div class="metric-label">Passages sharing a query word</div></div>
+                <div class="metric-box"><div class="metric-val">${percent(m.metrics?.context_recall)}</div><div class="metric-label">Query words in sources</div></div>
               </div>
               ${waterfallSpans ? `
                 <div class="waterfall-container">
@@ -536,8 +530,8 @@ document.addEventListener("DOMContentLoaded", () => {
   function formatMarkdown(text) {
     if (!text) return "";
     let rawHtml = "";
-    if (window.marked && typeof window.marked.parse === "function") {
-      rawHtml = window.marked.parse(text);
+    if (window.DOMPurify && window.marked && typeof window.marked.parse === "function") {
+      rawHtml = window.DOMPurify.sanitize(window.marked.parse(text), {USE_PROFILES: {html: true}, FORBID_TAGS: ["img", "style", "form"]});
     } else {
       // Basic fallback formatting
       rawHtml = escapeHtml(text).replace(/\n/g, "<br>");
@@ -566,9 +560,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   async function sendChatQuery() {
     const query = queryInput.value.trim();
-    if (!query) return;
+    if (!query || btnSearch.disabled) return;
 
     if (!activeChatId) await createNewChat();
+    const requestChat = activeChatId;
 
     // Immediately display user message bubble
     appendMessageToThread({ role: "user", content: query });
@@ -599,6 +594,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const data = await res.json();
       tempWrapper.remove();
 
+      if (activeChatId !== requestChat) return loadChats();
       // Append real AI message response
       appendMessageToThread({
         role: "assistant",
@@ -631,7 +627,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!cfg) return;
     currentConfig = cfg;
     providerSelect.value = cfg.provider;
-    apiKeyInput.value = cfg.openrouter_api_key || "";
+    apiKeyInput.value = "";
+    apiKeyInput.placeholder = cfg.has_openrouter_key ? "Key configured • enter to replace" : "OpenRouter API key";
     ollamaUrlInput.value = cfg.ollama_base_url || "http://localhost:11434";
     updateProviderVisibility();
 
@@ -660,16 +657,26 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function updateProviderVisibility() {
-    if (providerSelect.value === "ollama") {
-      apiKeyGroup.style.display = "none";
-      ollamaUrlGroup.style.display = "flex";
-    } else {
-      apiKeyGroup.style.display = "flex";
-      ollamaUrlGroup.style.display = "none";
-    }
+    const providers = [providerSelect.value, currentConfig?.embedding_provider];
+    apiKeyGroup.style.display = providers.includes("openrouter") ? "flex" : "none";
+    ollamaUrlGroup.style.display = providers.includes("ollama") ? "flex" : "none";
   }
 
-  if (providerSelect) providerSelect.addEventListener("change", updateProviderVisibility);
+  async function readSettings(res) {
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Settings update failed");
+    return data;
+  }
+
+  providerSelect.addEventListener("change", () => {
+    const model = currentConfig.custom_models.find(m => m.provider === providerSelect.value && m.type === "llm");
+    if (model) activeLlmSelect.value = model.id;
+    else {
+      providerSelect.value = currentConfig.provider;
+      showToast("Register a chat model for that provider first.", "error");
+    }
+    updateProviderVisibility();
+  });
 
   if (btnToggleKeyVis) {
     btnToggleKeyVis.addEventListener("click", () => {
@@ -681,8 +688,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!currentConfig) return;
 
     const payload = {
-      provider: providerSelect.value,
-      openrouter_api_key: apiKeyInput.value,
+      provider: currentConfig.custom_models.find(m => m.id === activeLlmSelect.value)?.provider || providerSelect.value,
+      ...(apiKeyInput.value.trim() ? {openrouter_api_key: apiKeyInput.value.trim()} : {}),
       ollama_base_url: ollamaUrlInput.value,
       llm_model: activeLlmSelect.value || currentConfig.llm_model,
       embedding_model: activeEmbeddingSelect.value || currentConfig.embedding_model,
@@ -702,7 +709,7 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
-      currentConfig = await res.json();
+      currentConfig = await readSettings(res);
       
       if (!skipReRender) {
         renderConfigUI(currentConfig);
@@ -717,7 +724,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (showNotification) showToast("Settings saved successfully!", "success");
     } catch (err) {
       console.error("Failed to save config:", err);
-      showToast("Error saving settings.", "error");
+      renderConfigUI(currentConfig);
+      showToast(err.message, "error");
     }
   }
 
@@ -792,7 +800,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const badgeClass = pingRes.status === "ok" ? "ok" : (pingRes.status === "warning" ? "warning" : "error");
         const statusIcon = pingRes.status === "ok" ? "🟢" : (pingRes.status === "warning" ? "🟡" : "🔴");
         const dimStr = pingRes.dimension ? ` (${pingRes.dimension}d)` : '';
-        pingBadgeHTML = `<span class="ping-badge ${badgeClass}" id="pingBadge_${cssEscape(m.id)}" title="${pingRes.message}">${statusIcon} ${pingRes.latency_ms}ms${dimStr}</span>`;
+        pingBadgeHTML = `<span class="ping-badge ${badgeClass}" id="pingBadge_${cssEscape(m.id)}" title="${escapeHtml(pingRes.message)}">${statusIcon} ${pingRes.latency_ms}ms${dimStr}</span>`;
       }
 
       tr.innerHTML = `
@@ -805,9 +813,9 @@ document.addEventListener("DOMContentLoaded", () => {
         <td>${pingBadgeHTML}</td>
         <td>
           <div style="display: flex; gap: 0.4rem;">
-            <button class="btn-secondary btn-sm-ping" data-id="${m.id}" data-provider="${m.provider}" data-type="${m.type || 'llm'}">📡 Ping</button>
-            ${!isLLMActive && m.type === 'llm' ? `<button class="btn-primary btn-sm-activate" data-id="${m.id}">🎯 Set Active</button>` : ''}
-            <button class="btn-danger btn-sm-delete" data-id="${m.id}">🗑️</button>
+            <button class="btn-secondary btn-sm-ping" data-id="${escapeHtml(m.id)}" data-provider="${m.provider}" data-type="${m.type || 'llm'}">📡 Ping</button>
+            ${!isLLMActive && m.type === 'llm' ? `<button class="btn-primary btn-sm-activate" data-id="${escapeHtml(m.id)}">🎯 Set Active</button>` : ''}
+            <button class="btn-danger btn-sm-delete" data-id="${escapeHtml(m.id)}">🗑️</button>
           </div>
         </td>
       `;
@@ -852,7 +860,7 @@ document.addEventListener("DOMContentLoaded", () => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id, name, provider, type })
         });
-        currentConfig = await res.json();
+        currentConfig = await readSettings(res);
         renderConfigUI(currentConfig);
         showToast(`Model '${name}' registered successfully!`, "success");
         newModelId.value = "";
@@ -912,7 +920,7 @@ document.addEventListener("DOMContentLoaded", () => {
           model: modelId,
           provider: provider,
           type: type,
-          openrouter_api_key: apiKeyInput.value,
+          ...(apiKeyInput.value.trim() ? {openrouter_api_key: apiKeyInput.value.trim()} : {}),
           ollama_base_url: ollamaUrlInput.value
         })
       });
@@ -926,7 +934,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!confirm(`Are you sure you want to delete model '${modelId}'?`)) return;
     try {
       const res = await fetch(`/api/models/${encodeURIComponent(modelId)}`, { method: "DELETE" });
-      currentConfig = await res.json();
+      currentConfig = await readSettings(res);
       renderConfigUI(currentConfig);
       showToast(`Model '${modelId}' removed.`, "info");
     } catch (err) {
@@ -1030,8 +1038,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (btnClearIndex) {
     btnClearIndex.addEventListener("click", async () => {
-      if (confirm("Are you sure you want to clear the indexed corpus? This action cannot be undone.")) {
-        await fetch("/api/clear", { method: "POST" });
+      if (confirm("Delete all uploaded documents and both indexes? This action cannot be undone.")) {
+        const res = await fetch("/api/clear", { method: "POST" });
+        if (!res.ok) return showToast("Could not clear corpus. Check active uploads.", "error");
         uploadStatus.innerText = "Corpus index cleared.";
         showToast("Corpus index cleared successfully.", "info");
         loadStats();
@@ -1050,7 +1059,7 @@ document.addEventListener("DOMContentLoaded", () => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ clear_credentials: true, clear_custom_models: false })
           });
-          currentConfig = await res.json();
+          currentConfig = await readSettings(res);
           renderConfigUI(currentConfig);
           showToast("Credentials cleared and system config reset.", "info");
         } catch (err) {

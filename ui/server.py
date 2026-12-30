@@ -11,10 +11,10 @@ import httpx
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from uuid import uuid4
+from pydantic import BaseModel, ValidationError
 
-from core.config_manager import ConfigManager, CustomModel
+from core.config_manager import SystemConfig, CustomModel
 from core.chat_manager import ChatManager
 from core.adaptive_engine import AdaptiveEngine
 from ingestion.multi_parser import parse_file
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 vector_indexer = VectorIndexer()
 bm25_engine = BM25Engine()
 adaptive_engine = AdaptiveEngine(vector_indexer, bm25_engine)
-config_mgr = ConfigManager()
+config_mgr = adaptive_engine.config_mgr
 chat_mgr = ChatManager()
 
 
@@ -40,6 +40,9 @@ async def detect_and_store_embedding_dimension() -> Optional[int]:
             embs = await adaptive_engine.model_router.generate_embeddings(["ping"])
             if embs and len(embs) > 0 and len(embs[0]) > 0:
                 dim = len(embs[0])
+                current = config_mgr.get_config()
+                if (cfg.embedding_provider, cfg.embedding_model) != (current.embedding_provider, current.embedding_model):
+                    return None
                 config_mgr.update_config({"embedding_dimension": dim})
                 logger.info(f"⚡ Active embedding model '{cfg.embedding_model}' dimension detected ({dim}d). Saved to system_config.json.")
                 return dim
@@ -56,15 +59,6 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Ultimate-RAG-System API", version="1.0.1", lifespan=lifespan)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 
 class QueryRequest(BaseModel):
     query: str
@@ -93,34 +87,62 @@ class ResetConfigRequest(BaseModel):
 
 @app.get("/api/config")
 async def get_config():
-    return config_mgr.get_config().model_dump()
+    return config_mgr.get_config().public()
 
 
 @app.post("/api/config")
 async def update_config(req: dict[str, Any]):
-    updated = config_mgr.update_config(req)
-    if "embedding_model" in req or "provider" in req:
+    cfg = config_mgr.get_config()
+    if any(k not in SystemConfig.model_fields or k in {"custom_models", "openrouter_base_url", "embedding_dimension"} for k in req):
+        raise HTTPException(422, "Unknown or read-only setting.")
+    try:
+        candidate = SystemConfig(**{**cfg.model_dump(), **req})
+    except ValidationError:
+        raise HTTPException(422, "Invalid settings.")
+    for model in candidate.custom_models:
+        if model.id == candidate.llm_model and (model.provider != candidate.provider or model.type != "llm"):
+            raise HTTPException(422, "Select a chat model for the chosen provider.")
+        if model.id == candidate.embedding_model and model.type != "embedding":
+            raise HTTPException(422, "Select an embedding model.")
+    changed = (candidate.embedding_model, candidate.embedding_provider) != (cfg.embedding_model, cfg.embedding_provider)
+    if _upload_lock.locked():
+        raise HTTPException(409, "Wait for the upload to finish before changing settings.")
+    if changed and vector_indexer.count():
+        raise HTTPException(409, "Changing embedding models requires a new index. Back up documents before rebuilding.")
+    if changed:
+        candidate.embedding_dimension = None
+    updated = config_mgr.update_config(candidate.model_dump())
+    if changed:
         asyncio.create_task(detect_and_store_embedding_dimension())
-    return updated.model_dump()
+    return updated.public()
 
 
 @app.post("/api/config/reset")
 async def reset_config(req: ResetConfigRequest):
-    updated = config_mgr.reset_config(clear_credentials=req.clear_credentials)
-    return updated.model_dump()
+    if _upload_lock.locked():
+        raise HTTPException(409, "Wait for the upload to finish.")
+    updated = config_mgr.reset_config(req.clear_credentials, req.clear_custom_models, bool(vector_indexer.count()))
+    return updated.public()
 
 
 @app.post("/api/models")
 async def add_custom_model(req: AddModelRequest):
+    if not req.id.strip() or not req.name.strip() or req.provider not in {"ollama","openrouter"} or req.type not in {"embedding","llm"}:
+        raise HTTPException(422, "Invalid model registration.")
     model = CustomModel(id=req.id.strip(), name=req.name.strip(), provider=req.provider, type=req.type)
+    if any(m.id == model.id for m in config_mgr.get_config().custom_models):
+        raise HTTPException(409, "That model ID is already registered.")
     updated = config_mgr.add_model(model)
-    return updated.model_dump()
+    return updated.public()
 
 
 @app.delete("/api/models/{model_id:path}")
 async def remove_custom_model(model_id: str):
+    cfg = config_mgr.get_config()
+    if model_id in {cfg.llm_model, cfg.embedding_model}:
+        raise HTTPException(409, "Select a different model before removing this one.")
     updated = config_mgr.remove_model(model_id)
-    return updated.model_dump()
+    return updated.public()
 
 
 @app.post("/api/models/ping")
@@ -170,7 +192,9 @@ async def ping_model(req: PingModelRequest):
                     if is_embedding:
                         emb = data.get("data", [{}])[0].get("embedding", [])
                         dimension = len(emb) if isinstance(emb, list) else None
-                        if dimension and req.model == cfg.embedding_model:
+                        if not dimension:
+                            return {"status": "error", "message": "No embedding returned.", "latency_ms": elapsed_ms}
+                        if req.model == config_mgr.get_config().embedding_model and provider == cfg.embedding_provider:
                             config_mgr.update_config({"embedding_dimension": dimension})
 
                     msg = f"Success ({elapsed_ms}ms)! Embedding model '{req.model}' is valid (Dimension: {dimension}d)." if is_embedding and dimension else f"Success ({elapsed_ms}ms)! Model '{req.model}' is valid and responding."
@@ -190,7 +214,7 @@ async def ping_model(req: PingModelRequest):
     elif provider == "ollama":
         if is_embedding:
             target_url = f"{ollama_url.rstrip('/')}/api/embeddings"
-            model_short = req.model.split("/")[-1]
+            model_short = req.model
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     resp = await client.post(target_url, json={"model": model_short, "prompt": "ping"})
@@ -198,7 +222,9 @@ async def ping_model(req: PingModelRequest):
                     if resp.status_code == 200:
                         emb = resp.json().get("embedding", [])
                         dimension = len(emb) if isinstance(emb, list) else None
-                        if dimension and req.model == cfg.embedding_model:
+                        if not dimension:
+                            return {"status": "error", "message": "No embedding returned.", "latency_ms": elapsed_ms}
+                        if req.model == config_mgr.get_config().embedding_model and provider == cfg.embedding_provider:
                             config_mgr.update_config({"embedding_dimension": dimension})
                         return {
                             "status": "ok",
@@ -220,9 +246,9 @@ async def ping_model(req: PingModelRequest):
                     if resp.status_code == 200:
                         models_data = resp.json().get("models", [])
                         model_names = [m.get("name", "") for m in models_data]
-                        model_short = req.model.split("/")[-1]
-                        found = any(model_short in name for name in model_names)
-                        if found or len(models_data) > 0:
+                        model_short = req.model
+                        found = any(name in {model_short, model_short + ":latest"} for name in model_names)
+                        if found:
                             return {
                                 "status": "ok",
                                 "latency_ms": elapsed_ms,
@@ -408,10 +434,9 @@ async def _process_upload(files: list[UploadFile], staging: str):
                 batch_texts = chunk_texts[i:i + BATCH_SIZE]
                 try:
                     batch_embs = await adaptive_engine.model_router.generate_embeddings(batch_texts)
-                    if batch_embs and isinstance(batch_embs, list):
-                        file_embeddings.extend(batch_embs)
-                except Exception as batch_err:
-                    logger.warning(f"Micro-batch embedding error for file '{file.filename}' ({batch_err}).")
+                except Exception as exc:
+                    raise RuntimeError(f"Embedding batch failed. {exc}") from exc
+                file_embeddings.extend(batch_embs)
 
                 processed = min(i + BATCH_SIZE, len(chunk_texts))
                 emb_percent = int(60 + (processed / len(chunk_texts)) * 35)
@@ -498,57 +523,43 @@ async def delete_chat(chat_id: str):
     return {"message": "Chat session deleted successfully"}
 
 
+def _history(req):
+    if not req.query.strip():
+        raise HTTPException(400, "Query cannot be empty.")
+    if not req.chat_id:
+        return []
+    chat = chat_mgr.get_chat(req.chat_id)
+    if chat is None:
+        raise HTTPException(404, "Chat not found.")
+    return list(chat["messages"])
+
+
+def _save_answer(req, result):
+    if not req.chat_id or chat_mgr.get_chat(req.chat_id) is None:
+        return
+    chat_mgr.add_message(req.chat_id, {"id": uuid4().hex, "role": "user", "content": req.query})
+    chat_mgr.add_message(req.chat_id, {
+        "id": uuid4().hex, "role": "assistant", "content": result["answer"],
+        **{k: result[k] for k in ("contexts", "telemetry", "metrics", "model", "provider")}
+    })
+
+
 @app.post("/api/query")
 async def query_rag(req: QueryRequest):
-    if not req.query.strip():
-        raise HTTPException(status_code=400, detail="Query cannot be empty.")
-
-    chat_id = req.chat_id
-    chat_history = None
-    if chat_id:
-        chat = chat_mgr.get_chat(chat_id)
-        if chat:
-            chat_history = chat.get("messages", [])
-
+    history = _history(req)
     try:
-        res = await adaptive_engine.execute_rag_pipeline(req.query, chat_history=chat_history)
-
-        if chat_id:
-            chat_mgr.add_message(chat_id, {
-                "id": f"msg_u_{int(time.time()*1000)}",
-                "role": "user",
-                "content": req.query
-            })
-            chat_mgr.add_message(chat_id, {
-                "id": f"msg_a_{int(time.time()*1000)}",
-                "role": "assistant",
-                "content": res.get("answer", ""),
-                "contexts": res.get("contexts", []),
-                "telemetry": res.get("telemetry", {}),
-                "metrics": res.get("metrics", {}),
-                "model": res.get("model", ""),
-                "provider": res.get("provider", "")
-            })
-
-        return res
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        result = await adaptive_engine.execute_rag_pipeline(req.query, chat_history=history)
+    except (RuntimeError, httpx.HTTPError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+    _save_answer(req, result)
+    return result
 
 
 @app.post("/api/query/stream")
 async def query_rag_stream(req: QueryRequest):
-    if not req.query.strip():
-        raise HTTPException(status_code=400, detail="Query cannot be empty.")
-
-    chat_id = req.chat_id
-    chat_history = None
-    if chat_id:
-        chat = chat_mgr.get_chat(chat_id)
-        if chat:
-            chat_history = chat.get("messages", [])
-
+    history = _history(req)
     return StreamingResponse(
-        adaptive_engine.execute_rag_stream(req.query, chat_history=chat_history),
+        adaptive_engine.execute_rag_stream(req.query, history, lambda result: _save_answer(req, result)),
         media_type="text/event-stream"
     )
 

@@ -1,7 +1,8 @@
 import os
 import json
 import logging
-from typing import Any, Optional
+from typing import Any, Optional, Literal
+import tempfile
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -11,8 +12,8 @@ CONFIG_FILE_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "system
 class CustomModel(BaseModel):
     id: str
     name: str
-    provider: str = "openrouter"  # "openrouter" or "ollama"
-    type: str = "llm"             # "llm" or "embedding"
+    provider: Literal["openrouter", "ollama"] = "openrouter"  # "openrouter" or "ollama"
+    type: Literal["llm", "embedding"] = "llm"             # "llm" or "embedding"
 
 def get_default_models() -> list[CustomModel]:
     return [
@@ -29,7 +30,7 @@ def get_default_models() -> list[CustomModel]:
 
 class SystemConfig(BaseModel):
     # API & Provider Config
-    provider: str = Field(default="openrouter", description="openrouter or ollama")
+    provider: Literal["openrouter", "ollama"] = Field(default="openrouter", description="openrouter or ollama")
     openrouter_api_key: str = Field(default_factory=lambda: os.getenv("OPENROUTER_API_KEY", ""))
     openrouter_base_url: str = Field(default="https://openrouter.ai/api/v1")
     ollama_base_url: str = Field(default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"))
@@ -38,6 +39,16 @@ class SystemConfig(BaseModel):
     llm_model: str = Field(default="google/gemini-2.0-flash-lite-001")
     embedding_model: str = Field(default="nvidia/nemotron-3-embed-1b:free")
     embedding_dimension: Optional[int] = Field(default=None, description="Active embedding model vector dimension (e.g. 384, 1536, 2048)")
+
+    @property
+    def embedding_provider(self):
+        return next((m.provider for m in self.custom_models
+                     if m.type == "embedding" and m.id == self.embedding_model), self.provider)
+
+    def public(self):
+        return {**self.model_dump(exclude={"openrouter_api_key"}),
+                "has_openrouter_key": bool(self.openrouter_api_key),
+                "embedding_provider": self.embedding_provider}
 
     # Registered Models List
     custom_models: list[CustomModel] = Field(default_factory=get_default_models)
@@ -79,17 +90,24 @@ class ConfigManager:
         return self.config
 
     def _save_to_file(self) -> None:
-        try:
-            with open(self.file_path, "w", encoding="utf-8") as f:
-                json.dump(self.config.model_dump(), f, indent=2)
-        except Exception as e:
-            logger.error(f"Failed to save config file ({self.file_path}): {e}")
+        data = self.config.model_dump()
+        if data["openrouter_api_key"] == os.getenv("OPENROUTER_API_KEY"):
+            data["openrouter_api_key"] = ""
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=os.path.dirname(self.file_path),
+                                         delete=False) as tmp:
+            json.dump(data, tmp, indent=2)
+        os.replace(tmp.name, self.file_path)
 
     def update_config(self, updates: dict[str, Any]) -> SystemConfig:
         current_dict = self.config.model_dump()
-        current_dict.update({k: v for k, v in updates.items() if v is not None})
+        current_dict.update({k: v for k, v in updates.items() if v is not None or k == "embedding_dimension"})
+        previous = self.config
         self.config = SystemConfig(**current_dict)
-        self._save_to_file()
+        try:
+            self._save_to_file()
+        except OSError:
+            self.config = previous
+            raise
         return self.config
 
     def add_model(self, model: CustomModel) -> SystemConfig:
@@ -106,12 +124,21 @@ class ConfigManager:
         self._save_to_file()
         return self.config
 
-    def reset_config(self, clear_credentials: bool = False) -> SystemConfig:
-        self.config = SystemConfig()
-        if clear_credentials:
-            self.config.openrouter_api_key = ""
-        self._save_to_file()
-        return self.config
+    def reset_config(self, clear_credentials=False, clear_custom_models=False, keep_embedding=False):
+        defaults = SystemConfig()
+        if not clear_credentials:
+            defaults.openrouter_api_key = self.config.openrouter_api_key
+            defaults.ollama_base_url = self.config.ollama_base_url
+        if not clear_custom_models:
+            known = {m.id for m in defaults.custom_models}
+            defaults.custom_models.extend(m for m in self.config.custom_models if m.id not in known)
+        if keep_embedding:
+            defaults.embedding_model = self.config.embedding_model
+            defaults.embedding_dimension = self.config.embedding_dimension
+            defaults.ollama_base_url = self.config.ollama_base_url
+            defaults.custom_models = [m for m in defaults.custom_models if m.id != defaults.embedding_model]
+            defaults.custom_models.extend(m for m in self.config.custom_models if m.id == defaults.embedding_model)
+        return self.update_config(defaults.model_dump())
 
     def get_config(self) -> SystemConfig:
         if not self.config.openrouter_api_key:

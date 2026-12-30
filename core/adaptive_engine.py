@@ -28,7 +28,7 @@ class AdaptiveEngine:
         self.config_mgr = ConfigManager()
         self.vector_indexer = vector_indexer
         self.bm25_engine = bm25_engine
-        self.model_router = ModelRouter()
+        self.model_router = ModelRouter(self.config_mgr)
 
     def get_corpus_tier(self) -> tuple[str, int]:
         total_chunks = self.vector_indexer.count()
@@ -44,7 +44,7 @@ class AdaptiveEngine:
             emb_res = await self.model_router.generate_embeddings([q])
             return emb_res[0] if (emb_res and len(emb_res) > 0) else None
         except Exception as e:
-            logger.warning(f"Failed to generate query embedding for '{q[:30]}...': {e}")
+            logger.warning("Query embedding unavailable (%s)", type(e).__name__)
             return None
 
     @track(name="prepare_rag_context")
@@ -53,31 +53,40 @@ class AdaptiveEngine:
         cfg = self.config_mgr.get_config()
         tier, total_chunks = self.get_corpus_tier()
 
+        telemetry.log_span("Retrieval settings", 0, f"alpha={cfg.hybrid_alpha}, top_n={cfg.top_n_final}")
+        if not total_chunks:
+            return [], "", telemetry, tier, total_chunks
         t0 = time.perf_counter()
         query_variants = [query]
-
-        if cfg.enable_hyde:
-            hypo_doc = await generate_hypothetical_document(query, self.model_router)
-            query_variants = [hypo_doc]
-            telemetry.log_span("HyDE Generation", (time.perf_counter() - t0) * 1000, f"Hypothetical Doc: {hypo_doc[:60]}...")
-        else:
-            expanded = await expand_query(query, self.model_router)
-            query_variants = list(set([query] + expanded))
-            telemetry.log_span("Multi-Query Expansion", (time.perf_counter() - t0) * 1000, f"Generated {len(query_variants)} variants")
+        if cfg.hybrid_alpha > 0:
+            if cfg.enable_hyde:
+                hypo = await generate_hypothetical_document(query, self.model_router)
+                if hypo and hypo != query:
+                    query_variants.append(hypo)
+            else:
+                expanded = await expand_query(query, self.model_router)
+                query_variants = list(dict.fromkeys([query, *expanded]))
+            telemetry.log_span("HyDE" if cfg.enable_hyde else "Query expansion",
+                               (time.perf_counter() - t0) * 1000, f"{len(query_variants)} variants")
 
         t_search = time.perf_counter()
-        embeddings: list[Optional[list[float]]] = await asyncio.gather(
-            *[self._embed_query(q) for q in query_variants]
-        )
-
-        all_dense: list[dict[str, Any]] = []
-        all_sparse: list[dict[str, Any]] = []
-
-        for q, q_emb in zip(query_variants, embeddings):
-            dense = self.vector_indexer.search_vector(query_text=q, top_k=cfg.top_k_candidates, query_embedding=q_emb)
-            sparse = self.bm25_engine.search(query=q, top_k=cfg.top_k_candidates)
-            all_dense.extend(dense)
-            all_sparse.extend(sparse)
+        embeddings = ([None] * len(query_variants) if cfg.hybrid_alpha == 0 else
+                      await asyncio.gather(*(self._embed_query(q) for q in query_variants)))
+        all_dense, all_sparse = [], []
+        for q, vector in zip(query_variants, embeddings):
+            if vector:
+                dense = self.vector_indexer.search_vector(query_text=q, top_k=cfg.top_k_candidates,
+                                                         query_embedding=vector)
+                all_dense.extend(dict(hit, variant_rank=i) for i, hit in enumerate(dense, 1))
+            if cfg.hybrid_alpha < 1 and not (cfg.enable_hyde and q != query):
+                sparse = self.bm25_engine.search(query=q, top_k=cfg.top_k_candidates)
+                all_sparse.extend(dict(hit, variant_rank=i) for i, hit in enumerate(sparse, 1))
+        if cfg.hybrid_alpha and not all_dense:
+            if cfg.hybrid_alpha == 1:
+                raise RuntimeError("Dense retrieval unavailable. Check embedding model and index dimensions.")
+            telemetry.log_span("BM25 fallback", 0, "No vector hits. Check embedding configuration.")
+        elif cfg.hybrid_alpha and not all(embeddings):
+            telemetry.log_span("Partial embedding failure", 0)
 
         telemetry.log_span("Hybrid Vector + BM25 Search", (time.perf_counter() - t_search) * 1000, f"Aggregated {len(all_dense)} vector & {len(all_sparse)} BM25 hits across variants")
 
@@ -87,25 +96,23 @@ class AdaptiveEngine:
 
         t_rerank = time.perf_counter()
         if cfg.enable_reranker and fused_candidates:
-            fused_candidates = rerank(query, fused_candidates, top_n=cfg.top_k_candidates)
-            telemetry.log_span("Cross-Encoder Neural Rerank", (time.perf_counter() - t_rerank) * 1000)
+            fused_candidates = await asyncio.to_thread(rerank, query, fused_candidates[:cfg.top_k_candidates], top_n=cfg.top_k_candidates)
+            telemetry.log_span("Cross-Encoder Neural Rerank" if "rerank_score" in fused_candidates[0] else "Reranker unavailable", (time.perf_counter() - t_rerank) * 1000)
 
-        if tier == "Nano" or any(w in query.lower() for w in ["summarize", "summary", "all content", "everything", "overview"]):
-            all_chunks = self.vector_indexer.get_all_chunks()
-            if len(all_chunks) <= 40:
-                final_contexts = all_chunks
-            else:
-                final_contexts = apply_mmr(fused_candidates, top_n=cfg.top_n_final, mmr_lambda=cfg.mmr_lambda)
-        else:
-            final_contexts = apply_mmr(fused_candidates, top_n=cfg.top_n_final, mmr_lambda=cfg.mmr_lambda)
-
-        parent_ids = list({c["metadata"].get("parent_id") for c in final_contexts if c.get("metadata", {}).get("parent_id")})
-        parent_map = self.vector_indexer.get_by_ids(parent_ids) if parent_ids else {}
-
+        unique = {}
+        for hit in fused_candidates[:cfg.top_k_candidates]:
+            pid = hit["metadata"].get("parent_id") or hit["chunk_id"]
+            unique.setdefault(pid, hit)
+        final_contexts = apply_mmr(list(unique.values()), top_n=cfg.top_n_final, mmr_lambda=cfg.mmr_lambda)
+        parent_ids = [c["metadata"].get("parent_id") for c in final_contexts]
+        parent_map = self.vector_indexer.get_by_ids([pid for pid in parent_ids if pid]) if final_contexts else {}
         context_blocks = []
         for i, c in enumerate(final_contexts, start=1):
             pid = c.get("metadata", {}).get("parent_id")
             resolved_content = parent_map.get(pid, c["content"]) if pid else c["content"]
+            if resolved_content != c["content"]:
+                c["matched_excerpt"] = c["content"]
+                c["content"] = resolved_content
             src = c.get("metadata", {}).get("source", "Unknown")
             pg = c.get("metadata", {}).get("page", 1)
             context_blocks.append(f"[Document {i} | Source: {src} (Page {pg})]\n{resolved_content}")
@@ -113,9 +120,13 @@ class AdaptiveEngine:
         formatted_context = "\n\n---\n\n".join(context_blocks)
         return final_contexts, formatted_context, telemetry, tier, total_chunks
 
-    @track(name="execute_rag_pipeline")
-    async def execute_rag_pipeline(self, query: str, chat_history: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
+    async def execute_rag_pipeline(self, query, chat_history=None):
+        async for event in self.answer_events(query, chat_history, stream=False):
+            if event["type"] == "result":
+                return event["result"]
+        raise RuntimeError("Incomplete answer.")
 
+    async def answer_events(self, query, chat_history=None, stream=True):
         cfg = self.config_mgr.get_config()
         final_contexts, formatted_context, telemetry, tier, total_chunks = await self._prepare_rag_context(query, chat_history)
 
@@ -139,17 +150,26 @@ class AdaptiveEngine:
 
         prompt = f"{history_prompt}Context Documents:\n{formatted_context}\n\nUser Question: {query}\n\nAnswer:"
 
-        llm_response = await self.model_router.generate_completion(
-            prompt=prompt,
-            system_prompt=system_instruction,
-            temperature=0.2
-        )
-        telemetry.log_span("OpenRouter LLM Synthesis", (time.perf_counter() - t_llm) * 1000, f"Model: {cfg.llm_model}")
-
-        answer_text = llm_response.get("content", "") or ""
+        yield {"type": "header", "contexts": final_contexts, "model": cfg.llm_model,
+               "provider": cfg.provider, "telemetry": telemetry.get_waterfall()}
+        if not final_contexts:
+            answer_text = "I cannot find relevant information in the uploaded documents to answer this question."
+        elif stream and not cfg.strict_evidence:
+            parts = []
+            async for token in self.model_router.stream_completion(prompt=prompt, system_prompt=system_instruction):
+                parts.append(token)
+                yield {"type": "token", "content": token}
+            answer_text = "".join(parts)
+        else:
+            response = await self.model_router.generate_completion(prompt=prompt, system_prompt=system_instruction)
+            answer_text = response["content"]
+        if not answer_text.strip():
+            raise RuntimeError("The provider returned no answer.")
+        if final_contexts:
+            telemetry.log_span("LLM synthesis", (time.perf_counter() - t_llm) * 1000, cfg.llm_model)
         metrics = evaluate_metrics(query, answer_text, final_contexts)
 
-        if cfg.strict_evidence and metrics["faithfulness"] < 0.70 and answer_text:
+        if final_contexts and cfg.strict_evidence and metrics["faithfulness"] < 0.70 and answer_text:
             logger.warning(f"Self-RAG Corrective Triggered! Faithfulness score low ({metrics['faithfulness']}). Re-synthesizing with strict grounding...")
             t_refine = time.perf_counter()
             strict_system = (
@@ -168,9 +188,10 @@ class AdaptiveEngine:
                 answer_text = refined_resp["content"]
                 metrics = evaluate_metrics(query, answer_text, final_contexts)
 
+        if stream and (cfg.strict_evidence or not final_contexts):
+            yield {"type": "token", "content": answer_text}
         waterfall = telemetry.get_waterfall()
-
-        return {
+        yield {"type": "result", "result": {
             "query": query,
             "answer": answer_text,
             "contexts": final_contexts,
@@ -180,40 +201,15 @@ class AdaptiveEngine:
             "provider": cfg.provider,
             "corpus_tier": tier,
             "total_chunks_searched": total_chunks
-        }
+        }}
 
-    @track(name="execute_rag_stream")
-    async def execute_rag_stream(self, query: str, chat_history: Optional[list[dict[str, Any]]] = None) -> AsyncGenerator[str, None]:
-        """Streams completion tokens word-by-word via Server-Sent Events (SSE)."""
-        cfg = self.config_mgr.get_config()
-        final_contexts, formatted_context, telemetry, tier, total_chunks = await self._prepare_rag_context(query, chat_history)
-
-        system_instruction = (
-            "You are an expert AI Assistant answering user questions strictly using the provided Context Documents.\n"
-            "Rules:\n"
-            "1. Base your answer ONLY on the information contained in the Context Documents.\n"
-            "2. If the answer cannot be determined from the Context Documents, state clearly: 'I cannot find relevant information in the uploaded documents to answer this question.'\n"
-            "3. Be concise, direct, and structured."
-        )
-
-        history_prompt = ""
-        if chat_history and len(chat_history) > 0:
-            history_lines = [f"{'User' if m.get('role') == 'user' else 'Assistant'}: {m.get('content', '')}" for m in chat_history[-6:]]
-            history_prompt = "Recent Conversation History:\n" + "\n".join(history_lines) + "\n\n"
-
-        prompt = f"{history_prompt}Context Documents:\n{formatted_context}\n\nUser Question: {query}\n\nAnswer:"
-
-        header_payload = {
-            "type": "header",
-            "contexts": final_contexts,
-            "model": cfg.llm_model,
-            "provider": cfg.provider,
-            "telemetry": telemetry.get_waterfall()
-        }
-        yield f"data: {json.dumps(header_payload)}\n\n"
-
-        async for token in self.model_router.stream_completion(prompt=prompt, system_prompt=system_instruction, temperature=0.2):
-            token_payload = {"type": "token", "content": token}
-            yield f"data: {json.dumps(token_payload)}\n\n"
-
+    async def execute_rag_stream(self, query, chat_history=None, on_result=None):
+        try:
+            async for event in self.answer_events(query, chat_history):
+                if event["type"] == "result" and on_result:
+                    on_result(event["result"])
+                yield f"data: {json.dumps(event)}\n\n"
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, RuntimeError) else "Query failed. Check the model service."
+            yield "data: " + json.dumps({"type": "error", "message": message}) + "\n\n"
         yield "data: [DONE]\n\n"

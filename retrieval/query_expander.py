@@ -23,7 +23,7 @@ async def expand_query(query: str, router: Optional[ModelRouter] = None) -> list
         raw = resp.get("content", "").strip()
         lines = [l.strip().lstrip("123456789.-* ") for l in raw.split("\n") if l.strip()]
         queries = [query] + [l for l in lines if len(l) > 3][:3]
-        return list(set(queries))
+        return list(dict.fromkeys(queries))
     except Exception as e:
         logger.warning(f"Query expansion fallback: {e}")
         return [query]

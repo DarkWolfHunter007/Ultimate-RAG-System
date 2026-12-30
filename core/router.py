@@ -11,8 +11,8 @@ logger = logging.getLogger(__name__)
 class ModelRouter:
     """Unified API client router for OpenRouter and local Ollama endpoints with streaming support."""
 
-    def __init__(self):
-        self.config_mgr = ConfigManager()
+    def __init__(self, config_mgr=None):
+        self.config_mgr = config_mgr or ConfigManager()
 
     @track(name="llm_generate_completion")
     async def generate_completion(
@@ -34,6 +34,8 @@ class ModelRouter:
         else:
             res = await self._call_openrouter_chat(cfg, messages, temperature, max_tokens)
 
+        if not (res.get("content") or "").strip():
+            raise RuntimeError("The model returned an empty answer.")
         return res
 
     async def stream_completion(
@@ -60,10 +62,13 @@ class ModelRouter:
 
     async def generate_embeddings(self, texts: list[str]) -> list[list[float]]:
         cfg = self.config_mgr.get_config()
-        if cfg.provider == "ollama":
-            return await self._call_ollama_embeddings(cfg, texts)
+        if cfg.embedding_provider == "ollama":
+            vectors = await self._call_ollama_embeddings(cfg, texts)
         else:
-            return await self._call_openrouter_embeddings(cfg, texts)
+            vectors = await self._call_openrouter_embeddings(cfg, texts)
+        if len(vectors) != len(texts) or any(not v or len(v) != len(vectors[0]) for v in vectors):
+            raise RuntimeError("Embedding provider returned incomplete or inconsistent vectors.")
+        return vectors
 
     def _openrouter_headers(self, api_key: str) -> dict[str, str]:
         return {
@@ -77,11 +82,8 @@ class ModelRouter:
         self, cfg, messages: list[dict[str, str]], temperature: float, max_tokens: int
     ) -> dict[str, Any]:
         api_key = cfg.openrouter_api_key
-        def _err(msg: str) -> dict[str, Any]:
-            return {"content": msg, "model": cfg.llm_model, "provider": "openrouter", "usage": {"total_tokens": 0}}
-
         if not api_key:
-            return _err("⚠️ **OPENROUTER_API_KEY is missing.** Please enter your OpenRouter API Key in the left sidebar Control Center, or switch provider to Local Ollama.")
+            raise RuntimeError("Configure your OpenRouter API key in Settings.")
 
         payload = {
             "model": cfg.llm_model,
@@ -97,12 +99,7 @@ class ModelRouter:
                     headers=self._openrouter_headers(api_key),
                     json=payload
                 )
-                if resp.status_code != 200:
-                    try:
-                        err_msg = resp.json().get("error", {}).get("message", resp.text)
-                    except Exception:
-                        err_msg = f"HTTP {resp.status_code}"
-                    return _err(f"⚠️ **OpenRouter API Error [{resp.status_code}]:** {err_msg}")
+                resp.raise_for_status()
                 data = resp.json()
                 return {
                     "content": data["choices"][0]["message"]["content"],
@@ -110,18 +107,17 @@ class ModelRouter:
                     "provider": "openrouter",
                     "usage": data.get("usage", {})
                 }
-        except httpx.TimeoutException:
-            return _err("⚠️ **Request Timeout:** OpenRouter API did not respond within 60 seconds.")
-        except Exception as e:
-            return _err(f"⚠️ **Connection Error:** {str(e)}")
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(f"OpenRouter request failed (HTTP {exc.response.status_code}).") from exc
+        except (httpx.RequestError, KeyError, IndexError, ValueError) as exc:
+            raise RuntimeError("OpenRouter unavailable or response invalid.") from exc
 
     async def _call_openrouter_stream(
         self, cfg, messages: list[dict[str, str]], temperature: float, max_tokens: int
     ) -> AsyncGenerator[str, None]:
         api_key = cfg.openrouter_api_key
         if not api_key:
-            yield "⚠️ **OPENROUTER_API_KEY is missing.** Please enter your API Key in Settings."
-            return
+            raise RuntimeError("Configure your OpenRouter API key in Settings.")
 
         payload = {
             "model": cfg.llm_model,
@@ -139,6 +135,7 @@ class ModelRouter:
                     headers=self._openrouter_headers(api_key),
                     json=payload
                 ) as resp:
+                    resp.raise_for_status()
                     async for line in resp.aiter_lines():
                         if line.startswith("data: "):
                             raw_data = line[6:].strip()
@@ -149,10 +146,10 @@ class ModelRouter:
                                 delta = json_obj["choices"][0].get("delta", {}).get("content", "")
                                 if delta:
                                     yield delta
-                            except Exception:
-                                pass
+                            except (KeyError, ValueError, IndexError) as exc:
+                                raise RuntimeError("Invalid model stream") from exc
         except Exception as e:
-            yield f"\n⚠️ **Streaming Error:** {str(e)}"
+            raise RuntimeError("Model stream failed.") from e
 
     async def _call_openrouter_embeddings(self, cfg, texts: list[str]) -> list[list[float]]:
         api_key = cfg.openrouter_api_key
@@ -169,12 +166,17 @@ class ModelRouter:
             )
             if resp.status_code != 200:
                 raise RuntimeError(f"OpenRouter embedding error [{resp.status_code}]: {resp.text}")
-            return [item["embedding"] for item in resp.json().get("data", [])]
+            rows = resp.json().get("data", [])
+            if any("index" in row for row in rows):
+                rows.sort(key=lambda row: row.get("index", -1))
+                if [row.get("index") for row in rows] != list(range(len(texts))):
+                    raise RuntimeError("Invalid embedding indices.")
+            return [item["embedding"] for item in rows]
 
     async def _call_ollama_chat(self, cfg, messages: list[dict[str, str]], temperature: float) -> dict[str, Any]:
         url = f"{cfg.ollama_base_url.rstrip('/')}/api/chat"
         payload = {
-            "model": cfg.llm_model.split("/")[-1],
+            "model": cfg.llm_model,
             "messages": messages,
             "options": {"temperature": temperature},
             "stream": False
@@ -194,7 +196,7 @@ class ModelRouter:
     async def _call_ollama_stream(self, cfg, messages: list[dict[str, str]], temperature: float) -> AsyncGenerator[str, None]:
         url = f"{cfg.ollama_base_url.rstrip('/')}/api/chat"
         payload = {
-            "model": cfg.llm_model.split("/")[-1],
+            "model": cfg.llm_model,
             "messages": messages,
             "options": {"temperature": temperature},
             "stream": True
@@ -202,21 +204,24 @@ class ModelRouter:
         try:
             async with httpx.AsyncClient(timeout=60.0) as client:
                 async with client.stream("POST", url, json=payload) as resp:
+                    resp.raise_for_status()
                     async for line in resp.aiter_lines():
                         if line.strip():
                             try:
                                 data = json.loads(line)
+                                if data.get("error"):
+                                    raise RuntimeError("Ollama stream failed.")
                                 delta = data.get("message", {}).get("content", "")
                                 if delta:
                                     yield delta
-                            except Exception:
-                                pass
+                            except (KeyError, ValueError, IndexError) as exc:
+                                raise RuntimeError("Invalid model stream") from exc
         except Exception as e:
-            yield f"\n⚠️ **Ollama Stream Error:** {str(e)}"
+            raise RuntimeError("Model stream failed.") from e
 
     async def _call_ollama_embeddings(self, cfg, texts: list[str]) -> list[list[float]]:
         url = f"{cfg.ollama_base_url.rstrip('/')}/api/embeddings"
-        model_name = cfg.embedding_model.split("/")[-1]
+        model_name = cfg.embedding_model
         embeddings = []
         async with httpx.AsyncClient(timeout=60.0) as client:
             for text in texts:

@@ -1,5 +1,7 @@
 # 🚀 Product Requirement Document (PRD): Ultimate-RAG-System
 
+> **Historical design proposal.** Some features below were planned only. Refer to [runtime behavior](README.md) and [measured results](tests/README.md) for the current implementation.
+
 > **Document Version**: 1.0.0  
 > **Status**: Architecture Blueprint & Infrastructure Specification  
 > **Target Scope**: Enterprise-Grade Adaptive Retrieval-Augmented Generation Platform  

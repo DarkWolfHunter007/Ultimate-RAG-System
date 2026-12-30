@@ -14,44 +14,19 @@ def fuse_rrf(
     """
     fused_scores: dict[str, dict[str, Any]] = {}
 
-    for rank, item in enumerate(dense_results):
-        cid = item["chunk_id"]
-        dense_rrf = alpha * (1.0 / (k + rank + 1))
-        # Boost by direct vector similarity score if available
-        raw_score_boost = float(item.get("score", 0.5)) * 0.1
-        total_rrf = dense_rrf + raw_score_boost
-
-        if cid not in fused_scores:
-            fused_scores[cid] = {
-                "chunk_id": cid,
-                "content": item["content"],
-                "metadata": item["metadata"],
-                "rrf_score": total_rrf,
-                "dense_rank": rank + 1,
-                "sparse_rank": None
-            }
-        else:
-            fused_scores[cid]["rrf_score"] += total_rrf
-            fused_scores[cid]["dense_rank"] = rank + 1
-
-    for rank, item in enumerate(sparse_results):
-        cid = item["chunk_id"]
-        sparse_rrf = (1.0 - alpha) * (1.0 / (k + rank + 1))
-        raw_score_boost = float(item.get("score", 0.5)) * 0.05
-        total_rrf = sparse_rrf + raw_score_boost
-
-        if cid not in fused_scores:
-            fused_scores[cid] = {
-                "chunk_id": cid,
-                "content": item["content"],
-                "metadata": item["metadata"],
-                "rrf_score": total_rrf,
-                "dense_rank": None,
-                "sparse_rank": rank + 1
-            }
-        else:
-            fused_scores[cid]["rrf_score"] += total_rrf
-            fused_scores[cid]["sparse_rank"] = rank + 1
+    for results, weight, label in ((dense_results, alpha, "dense_rank"),
+                                  (sparse_results, 1 - alpha, "sparse_rank")):
+        if weight <= 0:
+            continue
+        for position, item in enumerate(results, 1):
+            rank = item.get("variant_rank", position)
+            entry = fused_scores.setdefault(item["chunk_id"], {
+                "chunk_id": item["chunk_id"], "content": item["content"],
+                "metadata": item["metadata"], "rrf_score": 0.0,
+                "dense_rank": None, "sparse_rank": None,
+            })
+            entry["rrf_score"] += weight / (k + rank)
+            entry[label] = min(entry[label] or rank, rank)
 
     fused_list = list(fused_scores.values())
     if fused_list:

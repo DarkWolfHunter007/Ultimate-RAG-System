@@ -1,116 +1,114 @@
-import os
-import sys
-
-# Ensure project root is in sys.path when script is executed directly from inside tests/
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-import json
+"""Evaluate the actual context selection against reviewed source, page and evidence labels."""
+import argparse
 import asyncio
-import logging
-from typing import Any, Optional
+import json
+import math
+import sys
+import tempfile
+from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
-DEFAULT_EVAL_DATASET = [
-    {
-        "query": "What is the primary function of the semantic chunker?",
-        "expected_keywords": ["sentence", "heading", "parent-child", "chunker"]
-    },
-    {
-        "query": "How are DOCX tables preserved during ingestion?",
-        "expected_keywords": ["table", "markdown", "caption"]
-    },
-    {
-        "query": "What baseline is used for PDF heading detection?",
-        "expected_keywords": ["modal", "font size", "baseline"]
-    }
-]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def run_retrieval_eval(vector_indexer, bm25_engine, eval_cases: Optional[list[dict[str, Any]]] = None, top_k: int = 5) -> dict[str, float]:
-    """Retrieval evaluation harness measuring Hit Rate @ K and MRR."""
-    if eval_cases is None:
-        dataset_path = os.path.join(os.path.dirname(__file__), "..", "data", "eval_dataset.json")
-        if os.path.exists(dataset_path):
-            with open(dataset_path, "r", encoding="utf-8") as f:
-                eval_cases = json.load(f)
-        else:
-            eval_cases = DEFAULT_EVAL_DATASET
+def norm(text):
+    return " ".join(text.casefold().split())
 
-    if not eval_cases:
-        print("\n[NOTICE] No evaluation test cases available.")
-        return {"total_test_cases": 0, "hit_rate_at_k": 0.0, "mrr": 0.0}
 
-    hits = 0
-    reciprocal_ranks = []
+def evaluate(cases, results, k):
+    if not cases or len(cases) != len(results) or k < 1:
+        raise ValueError("Provide one ranked list per question and a positive K.")
+    rows = []
+    for case, result in zip(cases, results):
+        if not case.get("source") or not case.get("page") or not norm(case.get("evidence", "")):
+            raise ValueError("Each question needs source, page and a reviewed evidence quote.")
+        ranked, rank = [], None
+        for i, hit in enumerate(result["contexts"][:k], 1):
+            meta = hit["metadata"]
+            match = (meta["source"] == case["source"] and meta["page"] == case["page"]
+                     and norm(case["evidence"]) in norm(hit["content"]))
+            if match and rank is None:
+                rank = i
+            ranked.append({"source": meta["source"], "page": meta["page"], "match": match,
+                           "excerpt": hit["content"][:180]})
+        rows.append({**case, "rank": rank, "retrieved": ranked,
+                     "steps": result["telemetry"]["spans"]})
+    ranks = [r["rank"] for r in rows if r["rank"]]
+    n = len(rows)
+    return {"queries": n, "k": k, "hit_at_1": ranks.count(1)/n, "hit_at_k": len(ranks)/n,
+            "mrr_at_k": sum(1/r for r in ranks)/n,
+            "ndcg_at_k": sum(1/math.log2(1+r) for r in ranks)/n, "cases": rows}
 
-    for item in eval_cases:
-        query = item["query"]
-        expected_kw = [kw.lower() for kw in item.get("expected_keywords", [])]
 
-        vec_res = vector_indexer.search_vector(query_text=query, top_k=top_k * 2)
-        sparse_res = bm25_engine.search(query=query, top_k=top_k * 2)
+async def demo():
+    import fitz
+    from unittest.mock import patch
+    from core.adaptive_engine import AdaptiveEngine
+    from ingestion.multi_parser import parse_file
+    from ingestion.semantic_chunker import SemanticChunker
+    from retrieval.bm25_engine import BM25Engine
 
-        combined = vec_res + sparse_res
-        hit_found = False
+    fixture = json.loads(Path(__file__).with_name("sample.json").read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sample.pdf"
+        with fitz.open() as doc:
+            for paragraph in fixture["pages"]:
+                doc.new_page().insert_textbox((40, 40, 530, 700), paragraph)
+            doc.save(path)
+        chunks = SemanticChunker().chunk_documents(parse_file(str(path), path.name))
+        bm = BM25Engine()
+        bm.index_chunks(chunks)
 
-        for rank, c in enumerate(combined[:top_k], 1):
-            meta = c.get("metadata", {}) or {}
-            resolved_text = (meta.get("parent_content") or c.get("content", "")).lower()
-            parent_id = meta.get("parent_id", c.get("chunk_id", ""))
+        class Index:
+            def count(self):
+                return len(chunks)
 
-            target_pid = item.get("expected_parent_id")
-            if (target_pid and parent_id == target_pid) or (expected_kw and any(kw in resolved_text for kw in expected_kw)):
-                hits += 1
-                reciprocal_ranks.append(1.0 / rank)
-                hit_found = True
-                break
+            def get_by_ids(self, ids):
+                return {c["chunk_id"]: c["content"] for c in chunks if c["chunk_id"] in ids}
 
-        if not hit_found:
-            reciprocal_ranks.append(0.0)
+        with patch("core.config_manager.CONFIG_FILE_PATH", str(Path(tmp)/"config.json")):
+            engine = AdaptiveEngine(Index(), bm)
+            engine.config_mgr.update_config({"hybrid_alpha": 0, "top_n_final": 5})
+            results = []
+            for case in fixture["cases"]:
+                contexts, _, telemetry, _, _ = await engine._prepare_rag_context(case["query"])
+                results.append({"contexts": contexts, "telemetry": telemetry.get_waterfall()})
+            return fixture["cases"], results
 
-    total = max(1, len(eval_cases))
-    hit_rate = round(hits / total, 4)
-    mrr = round(sum(reciprocal_ranks) / total, 4)
 
-    results = {
-        "total_test_cases": len(eval_cases),
-        "hit_rate_at_k": hit_rate,
-        "mrr": mrr
-    }
-
-    print("\n==========================================")
-    print("[RAG RETRIEVAL EVALUATION BENCHMARK]")
-    print(f"- Test Cases Evaluated: {results['total_test_cases']}")
-    print(f"- Hit Rate @ {top_k}: {results['hit_rate_at_k'] * 100:.1f}%")
-    print(f"- MRR @ {top_k}: {results['mrr']:.4f}")
-    print("==========================================\n")
-
-    return results
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cases", type=Path, help="Reviewed labels for the running test server")
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("-k", type=int, default=5)
+    args = parser.parse_args()
+    if args.cases:
+        import httpx
+        cases = json.loads(args.cases.read_text(encoding="utf-8"))
+        results = []
+        with httpx.Client(base_url="http://127.0.0.1:8000", timeout=180, trust_env=False) as client:
+            cfg = client.get("/api/config").raise_for_status().json()
+            if args.k > cfg["top_n_final"]:
+                parser.error("K exceeds the configured final context limit.")
+            for case in cases:
+                response = client.post("/api/retrieve", json={"query": case["query"]})
+                results.append(response.raise_for_status().json())
+        settings = {key: cfg[key] for key in ("provider", "llm_model", "embedding_provider",
+                    "embedding_model", "hybrid_alpha", "mmr_lambda", "top_n_final",
+                    "top_k_candidates", "enable_reranker", "enable_hyde")}
+    else:
+        if args.k > 5:
+            parser.error("Sample supports K up to 5.")
+        cases, results = asyncio.run(demo())
+        settings = {"mode": "sample PDF, BM25 only"}
+    report = evaluate(cases, results, args.k)
+    report["settings"] = settings
+    for row in report["cases"]:
+        print(row["rank"] or "MISS", row["query"], "=>", row["source"], row["page"])
+    print(json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=2))
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
-    from ingestion.vector_indexer import VectorIndexer
-    from retrieval.bm25_engine import BM25Engine
-
-    vi = VectorIndexer()
-    bm = BM25Engine()
-
-    if vi.count() == 0:
-        print("\n==========================================")
-        print("[NOTICE] ChromaDB Vector Database is empty (0 chunks indexed).")
-        print("1. To run unit tests for code correctness: run 'python -m unittest discover -s tests'")
-        print("2. To benchmark retrieval accuracy: upload your PDFs/DOCX documents via the UI first.")
-        print("==========================================\n")
-    else:
-        dataset_path = os.path.join(os.path.dirname(__file__), "..", "data", "eval_dataset.json")
-        if not os.path.exists(dataset_path):
-            print("\n[INFO] Generating custom synthetic QA benchmark dataset from your uploaded documents...")
-            try:
-                from tests.dataset_generator import generate_synthetic_dataset
-                asyncio.run(generate_synthetic_dataset(num_samples=5, output_file=dataset_path))
-            except Exception as e:
-                logger.warning(f"Auto-dataset generation note: {e}")
-
-        bm.index_chunks(vi.get_all_chunks())
-        run_retrieval_eval(vi, bm)
+    main()

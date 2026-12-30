@@ -23,7 +23,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--host",
         type=str,
-        default="0.0.0.0",
+        default="127.0.0.1",
         help="Host address to bind the server to",
     )
     parser.add_argument(
@@ -90,10 +90,7 @@ def run_server(args: argparse.Namespace) -> None:
         "ui.server:app",
         host=args.host,
         port=args.port,
-        reload=True,
-        reload_dirs=["core", "ingestion", "retrieval", "analytics", "ui"],
-        # Prevent reloads triggered by data writes or SQLite journal files.
-        reload_excludes=["data/*", "data/**", "*.sqlite3*", "*journal*", "*.json"],
+        reload=args.debug,
         log_level="debug" if args.debug else "info",
     )
 

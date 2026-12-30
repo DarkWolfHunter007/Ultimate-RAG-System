@@ -26,7 +26,10 @@ class BM25Engine:
         if not self.bm25 or not self.chunks:
             return []
 
-        tokens = self._tokenize(query)
+        # Avoid accidental hits on articles and question words alone.
+        stop = {"a", "an", "the", "is", "of", "are", "was", "were", "what", "who",
+                "which", "when", "how", "where", "in", "on", "for", "at", "to", "by"}
+        tokens = [token for token in self._tokenize(query) if token not in stop]
         if not tokens:
             return []
 

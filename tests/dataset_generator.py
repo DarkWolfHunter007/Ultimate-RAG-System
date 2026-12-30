@@ -14,7 +14,7 @@ from ingestion.vector_indexer import VectorIndexer
 logger = logging.getLogger(__name__)
 
 
-async def generate_synthetic_dataset(num_samples: int = 5, output_file: str = "./data/eval_dataset.json") -> list[dict[str, Any]]:
+async def generate_synthetic_dataset(num_samples: int = 5, output_file: str = "./data/draft_cases.json") -> list[dict[str, Any]]:
     """
     Generates synthetic Q&A evaluation dataset from document chunks (Prajwal BM method).
     Uses ModelRouter to generate ground-truth questions and keywords per chunk.
@@ -52,7 +52,10 @@ async def generate_synthetic_dataset(num_samples: int = 5, output_file: str = ".
             end = raw.rfind("}")
             if start != -1 and end != -1:
                 item = json.loads(raw[start:end+1])
-                item["expected_parent_id"] = parent_id
+                item["source"] = chunk["metadata"]["source"]
+                item["page"] = chunk["metadata"]["page"]
+                item["evidence"] = ""
+                item["review_excerpt"] = content[:1000]
                 item["chunk_id"] = chunk_id
                 dataset.append(item)
         except Exception as e:

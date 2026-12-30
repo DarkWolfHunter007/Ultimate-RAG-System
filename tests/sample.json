@@ -1,0 +1,34 @@
+{
+  "pages": [
+    "The north bridge bearing inspection was scheduled for March. Inspection lead: Maya.",
+    "The south bridge bearing inspection was scheduled for June. Inspection lead: Omar.",
+    "The north bridge deck closure lasted nine days in July.",
+    "The south bridge deck closure lasted three days in August.",
+    "The west tunnel pump inventory lists seven spare pumps.",
+    "The east tunnel pump inventory lists two spare pumps.",
+    "Station Delta recorded rainfall of 82 mm on Tuesday.",
+    "Station Gamma recorded rainfall of 28 mm on Tuesday.",
+    "Concrete specimen AX17 was stored in cabinet C4.",
+    "Concrete specimen AX71 was stored in cabinet D9.",
+    "The canal survey report was signed by Rina.",
+    "The road survey report was signed by Arun."
+  ],
+  "cases": [
+    {"query":"Who led the north bridge bearing inspection?", "source":"sample.pdf","page":1,"evidence":"Maya"},
+    {"query":"When was the south bridge bearing inspection scheduled?", "source":"sample.pdf","page":2,"evidence":"June"},
+    {"query":"How long was the north deck closed?", "source":"sample.pdf","page":3,"evidence":"nine days"},
+    {"query":"Which closure lasted three days?", "source":"sample.pdf","page":4,"evidence":"south bridge"},
+    {"query":"How many spare pumps were kept in the west tunnel?", "source":"sample.pdf","page":5,"evidence":"seven"},
+    {"query":"East tunnel pump count", "source":"sample.pdf","page":6,"evidence":"two spare"},
+    {"query":"Tuesday rainfall at Delta", "source":"sample.pdf","page":7,"evidence":"82 mm"},
+    {"query":"Precipitation measured at Gamma", "source":"sample.pdf","page":8,"evidence":"28 mm"},
+    {"query":"Which cabinet holds AX17?", "source":"sample.pdf","page":9,"evidence":"C4"},
+    {"query":"AX71 storage location", "source":"sample.pdf","page":10,"evidence":"D9"},
+    {"query":"Who endorsed the waterway assessment?", "source":"sample.pdf","page":11,"evidence":"Rina"},
+    {"query":"Name the person responsible for inspecting bearings on the southern crossing", "source":"sample.pdf","page":2,"evidence":"Omar"},
+    {"query":"Duration of shutdown for northern crossing", "source":"sample.pdf","page":3,"evidence":"nine days"},
+    {"query":"Whose signature appears on the canal report?", "source":"sample.pdf","page":11,"evidence":"Rina"},
+    {"query":"Which sample was placed in D9?", "source":"sample.pdf","page":10,"evidence":"AX71"},
+    {"query":"Road survey signatory", "source":"sample.pdf","page":12,"evidence":"Arun"}
+  ]
+}

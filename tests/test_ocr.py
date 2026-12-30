@@ -71,7 +71,9 @@ class OCRTests(unittest.TestCase):
             original = os.getcwd()
             try:
                 os.chdir(folder)
-                self._check_api()
+                with patch("core.config_manager.CONFIG_FILE_PATH", str(Path(folder) / "settings.json")), \
+                        patch("core.chat_manager.CHAT_FILE_PATH", str(Path(folder) / "chats.json")):
+                    self._check_api()
             finally:
                 os.chdir(original)
 
