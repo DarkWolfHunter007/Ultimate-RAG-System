@@ -1,0 +1,9 @@
+-r ../../requirements.txt
+tokenizers==0.22.2
+huggingface-hub>=0.16.4,<2
+onnxruntime>=1.19
+numpy>=1.26
+pytrec-eval-terrier==0.5.11
+dataclasses-json==0.6.7
+rapidfuzz>=3.0
+socksio>=1.0

@@ -399,8 +399,8 @@ document.addEventListener("DOMContentLoaded", () => {
       let metricsHTML = "";
       if (m.metrics || m.telemetry) {
         const percent = x => Number.isFinite(x) ? Math.round(x * 100) + "%" : "—";
-        const modelName = m.model || (currentConfig?.llm_model || 'Gemini 2.0 Flash');
-        const providerName = (m.provider || currentConfig?.provider || 'openrouter').toUpperCase();
+        const modelName = m.model || m.telemetry?.settings?.llm_model || 'Unrecorded';
+        const providerName = (m.provider || m.telemetry?.settings?.provider || 'Unrecorded').toUpperCase();
         const modeStr = escapeHtml(m.telemetry?.spans?.find(s => s.name === "Retrieval settings")?.details || "Unrecorded");
         const totalMs = m.telemetry?.total_latency_ms || 0;
 
@@ -410,16 +410,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const spans = m.telemetry?.spans || [];
         spans.forEach((s, idx) => {
-          const color = colors[idx % colors.length];
-          const pct = totalMs > 0 ? Math.min(100, Math.max(2, (s.duration_ms / totalMs) * 100)) : 0;
+          const color = s.status === "error" ? "#f87171" : s.status === "fallback" ? "#fbbf24" : colors[idx % colors.length];
+          const offset = totalMs > 0 ? 100 * (s.start_ms || 0) / totalMs : 0;
+          const pct = totalMs > 0 ? Math.min(100, Math.max(0, (s.duration_ms / totalMs) * 100)) : 0;
           
-          barSegments += `<div class="waterfall-bar-segment" style="width: ${pct}%; background: ${color};" title="${escapeHtml(s.name)}: ${s.duration_ms} ms (${pct.toFixed(1)}%)"></div>`;
+          barSegments += `<div class="waterfall-bar-segment" style="width: ${pct}%; background: ${color}; ${s.start_ms != null ? `position:absolute;left:${offset}%` : ""}" title="${escapeHtml(s.name)}: ${s.duration_ms} ms (${pct.toFixed(1)}%)"></div>`;
 
           waterfallSpans += `
             <div class="waterfall-row">
               <span class="waterfall-name">
                 <span class="waterfall-dot" style="background: ${color};"></span>
-                ${escapeHtml(s.name)}
+                ${escapeHtml(s.name)} · ${escapeHtml(s.status || "unrecorded")}
                 ${s.details ? `<span style="color:var(--text-muted); font-size:0.7rem;">(${escapeHtml(s.details)})</span>` : ''}
               </span>
               <span class="waterfall-val">${s.duration_ms} ms <span style="opacity:0.6;">(${pct.toFixed(1)}%)</span></span>
@@ -430,7 +431,7 @@ document.addEventListener("DOMContentLoaded", () => {
         metricsHTML = `
           <div class="collapsible-drawer">
             <div class="drawer-header" onclick="this.nextElementSibling.classList.toggle('open')">
-              <span>📊 RAG Telemetry & Execution Breakdown ${totalMs > 0 ? '(' + totalMs + ' ms)' : ''}</span>
+              <span>Execution breakdown · ${escapeHtml(m.telemetry?.status || "unrecorded")} ${totalMs > 0 ? '(' + totalMs + ' ms)' : ''}</span>
               <span>▼</span>
             </div>
             <div class="drawer-body">
@@ -438,6 +439,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 <span style="color:var(--accent-cyan); font-weight:700;">🤖 Model: ${escapeHtml(modelName)}</span>
                 <span style="color:var(--text-muted);">Provider: <strong style="color:var(--text-main);">${escapeHtml(providerName)}</strong> | Mode: <strong style="color:var(--text-main);">${modeStr}</strong></span>
               </div>
+              <div>Trace ${escapeHtml(m.telemetry?.query_id || "unrecorded")}</div>
               <div>Word overlap only. These values cannot verify factual accuracy.</div>
               <div class="metrics-grid">
                 <div class="metric-box"><div class="metric-val">${percent(m.metrics?.faithfulness)}</div><div class="metric-label">Answer words in sources</div></div>
@@ -447,7 +449,7 @@ document.addEventListener("DOMContentLoaded", () => {
               ${waterfallSpans ? `
                 <div class="waterfall-container">
                   <div class="waterfall-title">
-                    <span>⚡ Microsecond Latency Waterfall</span>
+                    <span>Stage timings</span>
                     <span>Total: ${totalMs} ms</span>
                   </div>
                   <div class="waterfall-bar-track">${barSegments}</div>
@@ -588,7 +590,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (!res.ok) {
         const err = await res.json();
-        throw new Error(err.detail || "Query failed");
+        throw Object.assign(new Error(err.detail || "Query failed"), {telemetry: err.telemetry});
       }
 
       const data = await res.json();
@@ -610,9 +612,11 @@ document.addEventListener("DOMContentLoaded", () => {
       loadChats();
     } catch (err) {
       tempWrapper.remove();
+      if (activeChatId !== requestChat) return;
       appendMessageToThread({
         role: "assistant",
-        content: `⚠️ **Error executing RAG query:** ${err.message}`
+        content: `⚠️ **Error executing RAG query:** ${err.message}`,
+        telemetry: err.telemetry
       });
     } finally {
       btnSearch.innerText = "⚡ Send";

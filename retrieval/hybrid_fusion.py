@@ -38,44 +38,43 @@ def fuse_rrf(
     return fused_list
 
 
-def _semantic_overlap(text1: str, text2: str) -> float:
-    """Combines word token overlap and character 3-gram subword overlap for robust similarity."""
-    t1, t2 = text1.lower(), text2.lower()
-    words1, words2 = set(t1.split()), set(t2.split())
-    if not words1 or not words2:
-        return 0.0
-
-    word_sim = len(words1 & words2) / len(words1 | words2)
-
-    grams1 = set(t1[i:i+3] for i in range(len(t1) - 2))
-    grams2 = set(t2[i:i+3] for i in range(len(t2) - 2))
-    gram_sim = len(grams1 & grams2) / len(grams1 | grams2) if (grams1 and grams2) else 0.0
-
-    return 0.5 * word_sim + 0.5 * gram_sim
+def _features(text):
+    text = text.lower()
+    return set(text.split()), {text[i:i+3] for i in range(len(text)-2)}
 
 
-def apply_mmr(
-    candidates: list[dict[str, Any]],
-    top_n: int = 5,
-    mmr_lambda: float = 0.5
-) -> list[dict[str, Any]]:
-    """Maximal Marginal Relevance selection balancing query relevance and context diversity."""
-    if not candidates or len(candidates) <= top_n:
+def _jaccard(a, b):
+    shared = len(a & b)
+    return shared / (len(a) + len(b) - shared) if shared else 0.0
+
+
+def apply_mmr(candidates: list[dict[str, Any]], top_n: int = 5,
+              mmr_lambda: float = 0.5) -> list[dict[str, Any]]:
+    """Cache features per request and compare only with the newest selected passage."""
+    if top_n <= 0:
+        return []
+    if len(candidates) <= top_n or mmr_lambda == 1:
         return candidates[:top_n]
 
-    selected = [candidates[0]]
-    unselected = candidates[1:]
+    relevance = [c["score"] for c in candidates]
+    if all("rerank_score" in c for c in candidates):
+        # The cross-encoder may return logits. Preserve its ordering during diversity selection.
+        values = [float(c["rerank_score"]) for c in candidates]
+        low, high = min(values), max(values)
+        if high > low:
+            relevance = [(v - low) / (high - low) for v in values]
 
-    while len(selected) < top_n and unselected:
-        best_mmr = -1e9
-        best_idx = 0
-        for i, cand in enumerate(unselected):
-            relevance = cand["score"]
-            max_redundancy = max(_semantic_overlap(cand["content"], sel["content"]) for sel in selected)
-            mmr_score = (mmr_lambda * relevance) - ((1.0 - mmr_lambda) * max_redundancy)
-            if mmr_score > best_mmr:
-                best_mmr = mmr_score
-                best_idx = i
-        selected.append(unselected.pop(best_idx))
-
-    return selected
+    features = [_features(c["content"]) for c in candidates]
+    remaining = list(range(1, len(candidates)))
+    selected = [0]
+    redundancy = [0.0] * len(candidates)
+    while len(selected) < top_n:
+        words, grams = features[selected[-1]]
+        for i in remaining:
+            other_words, other_grams = features[i]
+            overlap = 0.5 * (_jaccard(words, other_words) + _jaccard(grams, other_grams))
+            redundancy[i] = max(redundancy[i], overlap)
+        best = max(remaining, key=lambda i: mmr_lambda * relevance[i] - (1 - mmr_lambda) * redundancy[i])
+        remaining.remove(best)
+        selected.append(best)
+    return [candidates[i] for i in selected]

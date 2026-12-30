@@ -75,7 +75,10 @@ The default is `OXR_BASE_URL=http://127.0.0.1:8001/v1`. For a different
 trusted service, set this variable before starting the RAG app. Include
 the version prefix and omit `/parse/sync`. The optional `OXR_API_KEY`
 defaults to `dummy`. The endpoint receives rendered page images. Keep it
-private. No public API fallback is enabled.
+private. No public API fallback is enabled. By default the OCR client ignores environment proxies.
+On a trusted network that requires proxy routing or a custom CA bundle, set
+`OXR_TRUST_ENV=1` before starting the app. This lets HTTPX read the environment's
+proxy and certificate settings. Install `httpx[socks]` separately if you use SOCKS.
 
 ## Retrieval and answers
 
@@ -85,6 +88,10 @@ private. No public API fallback is enabled.
 - The optional neural reranker requires a separately installed `sentence-transformers` package and model weights. The execution breakdown reports when it falls back.
 - The chat UI calls `POST /api/query`. API clients can use `POST /api/query/stream` with the same JSON body, for example `{"query":"Which cabinet holds AX71?"}`. A successful stream emits header, token and result events followed by `[DONE]`. Handle error events before treating a stream as successful. Evidence review buffers the answer for a possible retry.
 - The three overlap percentages describe shared vocabulary. They cannot establish factual accuracy, recall against labeled evidence or whether a claim is supported. Evidence review retries once below 70% answer-word overlap. Verify important claims against the displayed sources.
+
+## Diagnostics
+
+Open the execution breakdown beneath an answer to inspect the request ID, actual stage times, retrieval fallbacks and errors. Local timing works without a tracing account. The [development guide](https://github.com/DarkWolfHunter007/Ultimate-RAG-System/blob/dev/tests/README.md#benchmark-suite-and-trace-diagnostics) covers upload diagnostics, trace export and the [benchmark suite](https://github.com/DarkWolfHunter007/Ultimate-RAG-System/blob/dev/tests/benchmarks/README.md).
 
 ## Changes awaiting review on dev
 

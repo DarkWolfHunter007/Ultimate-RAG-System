@@ -1,0 +1,105 @@
+{
+  "engine": "oxr",
+  "regions": 14,
+  "cer": 0.0037018756169792696,
+  "rows": [
+    {
+      "page": "page-f9583127-1277-4424-be9d-35430e0aedd6.png",
+      "block": "box_id_7",
+      "source": "academic_literature",
+      "characters": 549,
+      "edits": 0
+    },
+    {
+      "page": "page-8c21f73a-b849-4f71-9573-57d50fbcc180.png",
+      "block": "box_id_7",
+      "source": "book",
+      "characters": 278,
+      "edits": 0
+    },
+    {
+      "page": "page-1853e666-6f83-432c-afc8-923ce8cf0fea.png",
+      "block": "box_id_5",
+      "source": "book",
+      "characters": 195,
+      "edits": 0
+    },
+    {
+      "page": "page-1ce383cc-63a3-43c9-b6f2-7498a952b65c.png",
+      "block": "box_id_4",
+      "source": "academic_literature",
+      "characters": 403,
+      "edits": 0
+    },
+    {
+      "page": "page-24b49b01-6c1f-46d2-a389-6e537f9902e1.png",
+      "block": "box_id_2",
+      "source": "magazine",
+      "characters": 103,
+      "edits": 0
+    },
+    {
+      "page": "page-0c28f48b-33da-489c-bfc1-1fe82e5be68f.png",
+      "block": "box_id_3",
+      "source": "magazine",
+      "characters": 317,
+      "edits": 0
+    },
+    {
+      "page": "yanbaopptmerge_SE05.pdf_7.jpg",
+      "block": 4,
+      "source": "PPT2PDF",
+      "characters": 81,
+      "edits": 0
+    },
+    {
+      "page": "yanbaopptmerge_SE14.pdf_1.jpg",
+      "block": 7,
+      "source": "PPT2PDF",
+      "characters": 498,
+      "edits": 0
+    },
+    {
+      "page": "jiaocai_P0-9.pdf_9.jpg",
+      "block": 26,
+      "source": "colorful_textbook",
+      "characters": 380,
+      "edits": 2
+    },
+    {
+      "page": "jiaocai_jiaocai_en_37.jpg",
+      "block": 1,
+      "source": "exam_paper",
+      "characters": 90,
+      "edits": 0
+    },
+    {
+      "page": "jiaocai_jiaocai_en_595.jpg",
+      "block": 2,
+      "source": "colorful_textbook",
+      "characters": 172,
+      "edits": 0
+    },
+    {
+      "page": "jiaocai_jiaocai_en_91.jpg",
+      "block": 9,
+      "source": "exam_paper",
+      "characters": 123,
+      "edits": 2
+    },
+    {
+      "page": "newspaper_0edcd83c195557b43279fa73edaa59aa_1.jpg",
+      "block": 8,
+      "source": "newspaper",
+      "characters": 149,
+      "edits": 0
+    },
+    {
+      "page": "newspaper_2a6b4fa088699701a6fa9ccecfb5c25d_1.jpg",
+      "block": "box_id_0",
+      "source": "newspaper",
+      "characters": 714,
+      "edits": 11
+    }
+  ]
+}

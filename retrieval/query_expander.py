@@ -5,7 +5,7 @@ from core.router import ModelRouter
 logger = logging.getLogger(__name__)
 
 
-async def expand_query(query: str, router: Optional[ModelRouter] = None) -> list[str]:
+async def expand_query(query: str, router: Optional[ModelRouter] = None, *, strict=False) -> list[str]:
     """Generates alternative rephrasings of a user query for RAG-Fusion."""
     router = router or ModelRouter()
 
@@ -25,5 +25,7 @@ async def expand_query(query: str, router: Optional[ModelRouter] = None) -> list
         queries = [query] + [l for l in lines if len(l) > 3][:3]
         return list(dict.fromkeys(queries))
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"Query expansion fallback: {e}")
         return [query]

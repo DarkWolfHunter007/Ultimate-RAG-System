@@ -8,20 +8,51 @@ input,article{background:#152337;color:inherit}input{flex:1;min-width:150px}butt
 article{margin:15px 0}p{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}
 </style>
 <a href="/">← Workspace</a><h1>Check sources</h1>
+<small>Local tracing active · {{opik_status}}</small>
 <p>Inspect what the answer model would receive. Hybrid search can call your configured providers for query expansion and embeddings. Set hybrid alpha to zero for keyword search only.</p>
 <form><input required aria-label="Question" placeholder="Ask about an uploaded document"><button>Check sources</button></form>
 <p role="status"></p><section></section>
+<hr><h2>Latest upload</h2><button id="refresh">Refresh upload details</button><div id="uploads"></div>
 <script>
 const form=document.querySelector("form"), statusLine=document.querySelector("[role=status]"), results=document.querySelector("section");
 function add(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
+async function refresh(){
+ const el=document.getElementById("uploads");
+ try{
+  const data=await (await fetch("/api/upload/status")).json();
+  el.replaceChildren();
+  if(!data.files?.length)add(el,"p","No uploads since startup.");
+  for(const f of data.files||[]){
+   const box=add(el,"article","");
+   add(box,"strong",f.filename+" · "+f.status);
+   if(!f.telemetry)continue;
+   add(box,"small"," · "+f.telemetry.total_latency_ms+" ms");
+   for(const span of f.telemetry.spans)add(box,"p",span.name+" · "+span.status+" · "+span.duration_ms+" ms "+span.details);
+  }
+ }catch(err){el.textContent=err.message}
+}
+document.getElementById("refresh").onclick=refresh;
+refresh();
 form.onsubmit=async e=>{
  e.preventDefault();results.replaceChildren();statusLine.textContent="Searching…";form.querySelector("button").disabled=true;
  try{
   const r=await fetch("/api/retrieve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:form.querySelector("input").value})});
-  const data=await r.json();if(!r.ok)throw Error(data.detail);
-  statusLine.textContent=data.contexts.length+" passages · "+data.telemetry.total_latency_ms+" ms";
-  const detail=add(results,"details","");add(detail,"summary","Retrieval steps and fallbacks");
-  for(const span of data.telemetry.spans)add(detail,"p",span.name+" · "+span.details);
+  const data=await r.json(), trace=data.telemetry;
+  if(!trace)throw Error(data.detail||"Trace unavailable");
+  const count=r.ok ? data.contexts.length+" passages" : data.detail;
+  statusLine.textContent=count+" · "+trace.status+" · "+trace.total_latency_ms+" ms";
+  add(results,"small","Trace "+trace.query_id);
+  const detail=add(results,"details","");detail.open=true;
+  add(detail,"summary","Retrieval steps and fallbacks");
+  for(const span of trace.spans)add(detail,"p",span.name+" · "+span.status+" · "+span.duration_ms+" ms "+span.details);
+  const download=add(results,"button","Download trace");
+  download.onclick=()=>{
+   const link=document.createElement("a");
+   link.download=trace.query_id+".json";
+   link.href=URL.createObjectURL(new Blob([JSON.stringify(trace,null,2)],{type:"application/json"}));
+   link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  };
+  if(!r.ok)return;
   data.contexts.forEach((c,i)=>{
    const item=add(results,"article","");
    add(item,"strong",(i+1)+". "+c.metadata.source+" · page "+c.metadata.page);

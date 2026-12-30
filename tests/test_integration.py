@@ -53,7 +53,8 @@ if __name__ == "__main__":
     router = engine.model_router
     assert server.config_mgr is engine.config_mgr is router.config_mgr
     with patch.object(server, "detect_and_store_embedding_dimension"), TestClient(dev_server.app) as client:
-        assert client.get("/diagnostics").status_code == 200
+        assert "Local tracing active" in client.get("/diagnostics").text
+        assert 'href="/diagnostics"' in client.get("/").text
         settings = client.post("/api/config", json={"openrouter_api_key":"private-test-value",
             "llm_model":"llama3.2","provider":"ollama","hybrid_alpha":0})
         assert settings.status_code == 200 and "private-test-value" not in settings.text
@@ -62,7 +63,10 @@ if __name__ == "__main__":
         assert client.post("/api/query", json={"query":"x","chat_id":"missing"}).status_code == 404
         with patch.object(router, "_call_openrouter_embeddings", return_value=[[1.,0.]]) as mock:
             for name, text in [("notes.txt",b"Cabinet D9 contains AX71."), ("other.txt",b"Station rainfall")]:
-                assert not client.post("/api/upload", files={"files": (name,text)}).json()["errors"]
+                uploaded = client.post("/api/upload", files={"files": (name,text)}).json()
+                assert not uploaded["errors"]
+                trace = uploaded["files"][0]["telemetry"]
+                assert trace["status"] == "ok" and trace["spans"][3]["dimensions"] == 2
             assert mock.await_count == 2
         assert client.post("/api/config",json={"embedding_model":"nomic-embed-text"}).status_code == 409
         req = {"query":"AX71", "chat_id":client.post("/api/chats").json()["id"]}
@@ -72,8 +76,19 @@ if __name__ == "__main__":
         with patch.object(router, "generate_completion",return_value={"content":"Cabinet D9 contains AX71."}):
             stream = client.post("/api/query/stream",json=req).text
             assert '"type": "result"' in stream and "[DONE]" in stream
+            events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: {")]
+            initial, final = events[0]["telemetry"], events[-1]["result"]["telemetry"]
+            assert initial["query_id"] == final["query_id"] and len(initial["spans"]) < len(final["spans"])
+            assert final["spans"][-1]["name"] == "LLM synthesis"
+            assert client.get("/api/chats/"+req["chat_id"]).json()["messages"][-1]["telemetry"] == final
         with patch.object(router,"generate_completion",side_effect=RuntimeError("offline")):
-            assert client.post("/api/query",json=req).status_code == 502
+            failure = client.post("/api/query",json=req)
+            assert failure.status_code == 502
+            trace = failure.json()["telemetry"]
+            assert trace["status"] == "error" and trace["spans"][-1]["name"] == "LLM synthesis"
+            assert "private-test-value" not in failure.text
+            failed_stream = client.post("/api/query/stream",json=req).text
+            assert '"type": "error"' in failed_stream and '"status": "error"' in failed_stream
         assert len(client.get("/api/chats/"+req["chat_id"]).json()["messages"]) == 2
         with patch.object(router, "generate_embeddings",return_value=[[1.,0.]]), patch.object(
                 router,"generate_completion",return_value={"content":"AX71"}):
@@ -82,5 +97,12 @@ if __name__ == "__main__":
             assert hits[0]["sparse_rank"] == 1 and hits[0]["dense_rank"]
         with patch.object(router, "generate_embeddings",side_effect=RuntimeError("offline")), patch.object(
                 router,"generate_completion",return_value={"content":"AX71"}):
-            assert "BM25 fallback" in client.post("/api/retrieve",json=req).text
+            trace = client.post("/api/retrieve",json=req).json()["telemetry"]
+            assert trace["status"] == "fallback"
+            assert any(s["name"] == "BM25 fallback" for s in trace["spans"])
+            assert any(s["name"] == "Query embeddings" and s["failed"] == 1 for s in trace["spans"])
+            assert "AX71" not in json.dumps(trace)
+            client.post("/api/config", json={"hybrid_alpha":1})
+            failure = client.post("/api/retrieve",json=req)
+            assert failure.status_code == 502 and failure.json()["telemetry"]["status"] == "error"
     assert "/api/retrieve" not in server.app.openapi()["paths"]

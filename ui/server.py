@@ -10,7 +10,8 @@ from typing import Any, Optional
 import httpx
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from analytics.telemetry_logger import TelemetryLogger
 from uuid import uuid4
 from pydantic import BaseModel, ValidationError
 
@@ -403,58 +404,69 @@ async def _process_upload(files: list[UploadFile], staging: str):
     BATCH_SIZE = 20
 
     for idx, file in enumerate(files):
+        trace = TelemetryLogger()
         file_items[idx]["status"] = "Saving..."
         file_items[idx]["percent"] = 15
 
         try:
-            destination = _document_path(file.filename)
-            if os.path.lexists(destination):
-                raise ValueError("Already uploaded. Rename it or delete the existing document first.")
-            file_path = os.path.join(staging, file.filename)
-            with open(file_path, "wb") as buffer:
-                await asyncio.to_thread(shutil.copyfileobj, file.file, buffer)
+            with trace.stage("Stage upload"):
+                destination = _document_path(file.filename)
+                if os.path.lexists(destination):
+                    raise ValueError("Already uploaded. Rename it or delete the existing document first.")
+                file_path = os.path.join(staging, file.filename)
+                with open(file_path, "wb") as buffer:
+                    await asyncio.to_thread(shutil.copyfileobj, file.file, buffer)
 
             file_items[idx]["status"] = "Parsing / OCR..."
             file_items[idx]["percent"] = 40
 
-            parsed_pages = await asyncio.to_thread(parse_file, file_path, file.filename)
-            file_chunks = chunker.chunk_documents(parsed_pages)
+            with trace.stage("Parsing and OCR") as stage:
+                parsed_pages = await asyncio.to_thread(parse_file, file_path, file.filename)
+                ocr_pages = sum(bool(page["metadata"].get("ocr")) for page in parsed_pages)
+                stage.update(pages=len(parsed_pages), ocr_pages=ocr_pages,
+                             details=f"{len(parsed_pages)} pages with text, {ocr_pages} via OCR")
+            with trace.stage("Chunking") as stage:
+                file_chunks = chunker.chunk_documents(parsed_pages)
 
-            if not file_chunks:
-                raise ValueError("No indexable text found.")
+                if not file_chunks:
+                    raise ValueError("No indexable text found.")
 
+                stage.update(chunks=len(file_chunks), details=f"{len(file_chunks)} chunks")
             file_items[idx]["chunks"] = len(file_chunks)
             file_items[idx]["status"] = f"Embedding {len(file_chunks)} chunks..."
             file_items[idx]["percent"] = 60
 
-            file_embeddings = []
-            chunk_texts = [c["content"] for c in file_chunks]
+            with trace.stage("Document embeddings") as stage:
+                file_embeddings = []
+                chunk_texts = [c["content"] for c in file_chunks]
 
-            for i in range(0, len(chunk_texts), BATCH_SIZE):
-                batch_texts = chunk_texts[i:i + BATCH_SIZE]
+                for i in range(0, len(chunk_texts), BATCH_SIZE):
+                    batch_texts = chunk_texts[i:i + BATCH_SIZE]
+                    try:
+                        batch_embs = await adaptive_engine.model_router.generate_embeddings(batch_texts)
+                    except Exception as exc:
+                        raise RuntimeError(f"Embedding batch failed. {exc}") from exc
+                    file_embeddings.extend(batch_embs)
+
+                    processed = min(i + BATCH_SIZE, len(chunk_texts))
+                    emb_percent = int(60 + (processed / len(chunk_texts)) * 35)
+                    file_items[idx]["percent"] = emb_percent
+                    file_items[idx]["status"] = f"Embedding ({processed}/{len(chunk_texts)} chunks)"
+
+                if len(file_embeddings) != len(file_chunks):
+                    raise RuntimeError(
+                        f"Embedding generation incomplete ({len(file_embeddings)}/{len(file_chunks)} embeddings generated). "
+                        f"Please check your API key or active embedding provider settings."
+                    )
+
+                stage.update(dimensions=len(file_embeddings[0]), vectors=len(file_embeddings))
+            with trace.stage("Index and commit"):
+                vector_indexer.add_chunks(file_chunks, embeddings=file_embeddings)
                 try:
-                    batch_embs = await adaptive_engine.model_router.generate_embeddings(batch_texts)
-                except Exception as exc:
-                    raise RuntimeError(f"Embedding batch failed. {exc}") from exc
-                file_embeddings.extend(batch_embs)
-
-                processed = min(i + BATCH_SIZE, len(chunk_texts))
-                emb_percent = int(60 + (processed / len(chunk_texts)) * 35)
-                file_items[idx]["percent"] = emb_percent
-                file_items[idx]["status"] = f"Embedding ({processed}/{len(chunk_texts)} chunks)"
-
-            if len(file_embeddings) != len(file_chunks):
-                raise RuntimeError(
-                    f"Embedding generation incomplete ({len(file_embeddings)}/{len(file_chunks)} embeddings generated). "
-                    f"Please check your API key or active embedding provider settings."
-                )
-
-            vector_indexer.add_chunks(file_chunks, embeddings=file_embeddings)
-            try:
-                os.replace(file_path, destination)
-            except OSError:
-                vector_indexer.delete_by_source(file.filename)
-                raise
+                    os.replace(file_path, destination)
+                except OSError:
+                    vector_indexer.delete_by_source(file.filename)
+                    raise
 
             total_indexed_chunks += len(file_chunks)
             successful_files += 1
@@ -466,10 +478,14 @@ async def _process_upload(files: list[UploadFile], staging: str):
             chunking_status["corpus_tier"] = current_tier
 
         except Exception as file_err:
+            trace.failure(file_err)
             logger.error(f"Error processing file '{file.filename}': {file_err}")
             errors.append(f"{file.filename}: {str(file_err)}")
             file_items[idx]["status"] = "Error"
             file_items[idx]["percent"] = 100
+
+        finally:
+            file_items[idx]["telemetry"] = trace.get_waterfall()
 
     if successful_files > 0:
         all_existing = vector_indexer.get_all_chunks()
@@ -488,6 +504,7 @@ async def _process_upload(files: list[UploadFile], staging: str):
         "message": msg,
         "total_chunks": final_chunks,
         "corpus_tier": final_tier,
+        "files": file_items,
         "errors": errors
     }
 
@@ -544,13 +561,21 @@ def _save_answer(req, result):
     })
 
 
+def query_error(trace, exc):
+    upstream = isinstance(exc, (RuntimeError, httpx.HTTPError))
+    details = str(exc) if isinstance(exc, RuntimeError) else "Query failed. Check the execution breakdown."
+    return JSONResponse(status_code=502 if upstream else 500,
+                        content={"detail": details, "telemetry": trace.failure(exc)})
+
+
 @app.post("/api/query")
 async def query_rag(req: QueryRequest):
     history = _history(req)
+    trace = TelemetryLogger()
     try:
-        result = await adaptive_engine.execute_rag_pipeline(req.query, chat_history=history)
-    except (RuntimeError, httpx.HTTPError) as exc:
-        raise HTTPException(502, str(exc)) from exc
+        result = await adaptive_engine.execute_rag_pipeline(req.query, chat_history=history, telemetry=trace)
+    except Exception as exc:
+        return query_error(trace, exc)
     _save_answer(req, result)
     return result
 

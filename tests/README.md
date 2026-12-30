@@ -81,3 +81,21 @@ Verify the archive contains no `data/` or `tests/`. Start it from a clean direct
 - [OmniDocBench](https://github.com/opendatalab/OmniDocBench) focuses on document parsing.
 
 These are external reference points. The sample is a local regression check and has no official benchmark status.
+
+## Benchmark suite and trace diagnostics
+
+The [external benchmark guide](benchmarks/README.md) documents the separate test dependencies, datasets, model adapters, evaluation scope and results. The keyword sample above remains a quick smoke test.
+
+Open the execution breakdown below a chat reply to see its trace ID, stage durations in milliseconds, and any fallbacks. A failed provider call returns a trace in the HTTP error or streaming error event. Failed answers are not saved in chat history. The live drawer shows their diagnostics until the conversation is reloaded. A successful chat stores its final trace with the answer. A streaming header is an earlier snapshot.
+
+The dev-only source inspector shows the latest upload batch, page and OCR counts, embedding and indexing timings, and per-question retrieval stages. Use **Download trace** for a JSON copy of the current retrieval trace. An upload trace covers one file through index commit and excludes the batch BM25 rebuild. Upload status is in memory and resets on restart.
+
+| Symptom | Inspect first |
+| --- | --- |
+| No evidence returned | Index lookup, parsed page count, empty index and selected parents |
+| Hybrid appears to be keyword only | Failed query embeddings, vector hits and BM25 fallback |
+| Ranking changes unexpectedly | Query variants, fusion candidate count, cross-encoder availability and MMR selection |
+| The answer arrives slowly | Query expansion, embeddings, reranking, synthesis and evidence review durations |
+| An upstream provider fails | Error stage, exception type, configured provider and model |
+
+Local traces work without Opik. They exclude document text, query text, API keys and raw exception messages. Model names and timing data remain visible. Configured third-party tracing is separate and may collect payloads. Keep private diagnostics local.

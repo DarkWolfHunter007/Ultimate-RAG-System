@@ -47,6 +47,23 @@ class OCRTests(unittest.TestCase):
             ocr.assert_called_once()
             self.assertEqual(ocr.call_args.args[1], 3)
 
+    def test_oxr_proxy_opt_in(self):
+        payload = {"code": 0, "data": {"result": {"outputs": {"markdown": "ok"}}}}
+        for setting, enabled in [("", False), ("1", True)]:
+            with patch.dict(os.environ, OXR_TRUST_ENV=setting), patch(
+                    "httpx.post", return_value=response(payload)) as post:
+                self.assertEqual(recognize(b"image", 1), "ok")
+                self.assertIs(post.call_args.kwargs["trust_env"], enabled)
+
+    def test_ocr_network_diagnostics(self):
+        with patch("httpx.post", side_effect=httpx.ReadTimeout("private context")):
+            with self.assertRaisesRegex(RuntimeError, "timed out on page 2"):
+                recognize(b"image", 2)
+        request = httpx.Request("POST", "https://example.com")
+        with patch("httpx.post", return_value=httpx.Response(503, request=request)):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 503 on page 3"):
+                recognize(b"image", 3)
+
     def test_bad_responses(self):
         for payload in ({"code": 1137}, {"code": 0, "data": {}}):
             with patch("httpx.post", return_value=response(payload)), self.assertRaisesRegex(RuntimeError, "page 2"):
@@ -90,7 +107,10 @@ class OCRTests(unittest.TestCase):
                     return client.post("/api/upload", files={"files": (name, content)}).json()
 
                 image = scan()
-                self.assertEqual(upload("bridge.png", image)["errors"], [])
+                result = upload("bridge.png", image)
+                self.assertEqual(result["errors"], [])
+                trace = result["files"][0]["telemetry"]
+                self.assertEqual(trace["spans"][1]["ocr_pages"], 1)
                 self.assertEqual(post.call_args.args[0], "http://localhost:8001/v1/parse/sync")
                 self.assertEqual(post.call_args.kwargs["data"]["output_formats"], "markdown")
                 self.assertEqual(client.get("/api/documents").json()[0]["chunk_count"], 1)
@@ -99,7 +119,11 @@ class OCRTests(unittest.TestCase):
                 self.assertTrue(upload("../outside.txt", b"unsafe")["errors"])
                 self.assertFalse(Path("data/outside.txt").exists())
                 post.side_effect = httpx.ConnectError("offline")
-                self.assertIn("OXR", upload("failed.png", image)["errors"][0])
+                failed = upload("failed.png", image)
+                self.assertIn("OXR", failed["errors"][0])
+                trace = failed["files"][0]["telemetry"]
+                self.assertEqual(trace["status"], "error")
+                self.assertEqual(trace["spans"][-1]["name"], "Parsing and OCR")
                 embed.return_value = [[1.0, 0.0, 0.0]]
                 self.assertIn("dimension", upload("other.txt", b"other text")["errors"][0])
                 self.assertEqual(server.vector_indexer.count(), 1)

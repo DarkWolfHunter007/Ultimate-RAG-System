@@ -14,7 +14,7 @@ def recognize(image: bytes, page: int) -> str:
                   "output_formats": "markdown",
                   "element_formats": '{"table":"markdown"}'},
             timeout=httpx.Timeout(180, connect=5),
-            trust_env=False,
+            trust_env=os.getenv("OXR_TRUST_ENV") == "1",
         )
         response.raise_for_status()
         payload = response.json()
@@ -24,6 +24,10 @@ def recognize(image: bytes, page: int) -> str:
         if not isinstance(markdown, str):
             raise TypeError("Expected Markdown text")
         return markdown.strip()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"OXR returned HTTP {exc.response.status_code} on page {page}.") from exc
+    except httpx.TimeoutException as exc:
+        raise RuntimeError(f"OXR timed out on page {page}. Check service load and connectivity.") from exc
     except httpx.HTTPError as exc:
         raise RuntimeError(
             f"OXR unavailable on page {page}. Check OXR_BASE_URL and the OXR service."

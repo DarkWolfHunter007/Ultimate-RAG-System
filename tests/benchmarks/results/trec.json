@@ -1,0 +1,14 @@
+{
+  "topics": 301,
+  "judgments": 108479,
+  "supplied_order": {
+    "recall_100": 0.13083,
+    "ndcg_cut_20": 0.32347,
+    "ndcg_cut_100": 0.24574
+  },
+  "local_bm25": {
+    "recall_100": 0.08577,
+    "ndcg_cut_20": 0.19105,
+    "ndcg_cut_100": 0.1628
+  }
+}

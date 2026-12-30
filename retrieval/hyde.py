@@ -5,7 +5,7 @@ from core.router import ModelRouter
 logger = logging.getLogger(__name__)
 
 
-async def generate_hypothetical_document(query: str, router: Optional[ModelRouter] = None) -> str:
+async def generate_hypothetical_document(query: str, router: Optional[ModelRouter] = None, *, strict=False) -> str:
     """Generates a synthetic authoritative passage for HyDE-based retrieval."""
     router = router or ModelRouter()
     prompt = (
@@ -17,5 +17,7 @@ async def generate_hypothetical_document(query: str, router: Optional[ModelRoute
         res = await router.generate_completion(prompt=prompt, temperature=0.5, max_tokens=250)
         return res.get("content", query)
     except Exception as e:
+        if strict:
+            raise
         logger.warning(f"HyDE generation failed: {e}. Falling back to original query.")
         return query

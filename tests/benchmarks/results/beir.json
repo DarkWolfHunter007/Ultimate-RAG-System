@@ -1,0 +1,56 @@
+{
+  "dataset": "scifact",
+  "split": "test",
+  "documents": 5183,
+  "queries": 300,
+  "metrics": {
+    "bm25": {
+      "P_10": 0.08767,
+      "recall_10": 0.79367,
+      "ndcg_cut_10": 0.66734,
+      "map_cut_10": 0.62146
+    },
+    "bm25_mmr": {
+      "P_10": 0.08633,
+      "recall_10": 0.78367,
+      "ndcg_cut_10": 0.64731,
+      "map_cut_10": 0.59909
+    },
+    "dense": {
+      "P_10": 0.089,
+      "recall_10": 0.78833,
+      "ndcg_cut_10": 0.64485,
+      "map_cut_10": 0.59487
+    },
+    "dense_mmr": {
+      "P_10": 0.08867,
+      "recall_10": 0.791,
+      "ndcg_cut_10": 0.63422,
+      "map_cut_10": 0.58018
+    },
+    "hybrid": {
+      "P_10": 0.094,
+      "recall_10": 0.84267,
+      "ndcg_cut_10": 0.69136,
+      "map_cut_10": 0.63717
+    },
+    "hybrid_mmr": {
+      "P_10": 0.09,
+      "recall_10": 0.80489,
+      "ndcg_cut_10": 0.67239,
+      "map_cut_10": 0.62366
+    },
+    "hybrid_reranked": {
+      "P_10": 0.09233,
+      "recall_10": 0.81917,
+      "ndcg_cut_10": 0.6842,
+      "map_cut_10": 0.63581
+    },
+    "hybrid_reranked_mmr": {
+      "P_10": 0.09233,
+      "recall_10": 0.8225,
+      "ndcg_cut_10": 0.68382,
+      "map_cut_10": 0.63433
+    }
+  }
+}
