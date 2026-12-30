@@ -10,6 +10,10 @@ get() {
     fi
 }
 case "${1:-}" in
+bge)
+    get https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json "$root/beir/tokenizer.json"
+    get https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/onnx/model_quantized.onnx "$root/beir/model.onnx"
+    ;;
 beir)
     dir="$root/beir"
     get https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip "$dir/scifact.zip"
@@ -41,5 +45,5 @@ omni)
         get "$base/images/$name" "$root/omni/${name##*/}"
     done < "$root/omni/pages.txt"
     ;;
-*) echo "Use bash tests/benchmarks/prepare.sh beir|trec|claims|omni [data-directory]" >&2; exit 2 ;;
+*) echo "Use bash tests/benchmarks/prepare.sh beir|bge|trec|claims|omni [data-directory]" >&2; exit 2 ;;
 esac

@@ -81,27 +81,29 @@ class VectorIndexer:
             raise
 
     def search_vector(self, query_text: str, top_k: int = 20, query_embedding: Optional[list[float]] = None) -> list[dict[str, Any]]:
-        if self.count() == 0:
+        total = self.count() if top_k > 0 else 0
+        if total == 0:
             return []
 
         if logger.isEnabledFor(logging.DEBUG):
             emb_status = f"embedding vector (dim={len(query_embedding)})" if query_embedding else "text query"
             logger.debug(f"[ChromaDB Vector Search] Query: '{query_text}' | TopK: {top_k} | Search mode: {emb_status}")
 
-        results = None
+        # Parent rows provide expansion text only. They must not consume the
+        # candidate limit. Overfetch when necessary to include legacy rows
+        # that have no chunk_type metadata.
+        limit = min(top_k, total)
+        params = {"query_embeddings": [query_embedding]} if query_embedding else {"query_texts": [query_text]}
         try:
-            if query_embedding:
+            while True:
                 results = self.collection.query(
-                    query_embeddings=[query_embedding],
-                    n_results=min(top_k, self.count()),
-                    include=["documents", "metadatas", "distances"]
+                    **params, n_results=limit, include=["documents", "metadatas", "distances"]
                 )
-            else:
-                results = self.collection.query(
-                    query_texts=[query_text],
-                    n_results=min(top_k, self.count()),
-                    include=["documents", "metadatas", "distances"]
-                )
+                metadata = results["metadatas"][0]
+                available = sum((m or {}).get("chunk_type") != "parent" for m in metadata)
+                if available >= top_k or limit >= total or len(metadata) < limit:
+                    break
+                limit = min(total, limit * 2)
         except Exception as e:
             err_str = str(e)
             if "dimension" in err_str.lower():
@@ -128,14 +130,14 @@ class VectorIndexer:
                     output.append({
                         "chunk_id": ids[i],
                         "content": docs[i],
-                        "metadata": metas[i],
+                        "metadata": metas[i] or {},
                         "score": round(similarity, 4)
                     })
 
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"[ChromaDB Vector Search] Returned {len(output)} vector hit(s). Top score: {output[0]['score'] if output else 'N/A'}")
 
-        return [r for r in output if r["metadata"].get("chunk_type", "child") != "parent"]
+        return [r for r in output if r["metadata"].get("chunk_type", "child") != "parent"][:top_k]
 
     def delete_by_source(self, source_name: str):
         """Deletes all chunks associated with a specific file source."""

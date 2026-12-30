@@ -1,0 +1,20 @@
+{
+  "scope": "16 development questions, manual claim labels, RAGChecker metrics. Quote fallback designed after observing raw outputs.",
+  "raw": {
+    "claim_recall": 1.0,
+    "context_precision": 1.0,
+    "precision": 0.8125,
+    "recall": 0.75,
+    "f1": 0.75,
+    "faithfulness": 0.8125
+  },
+  "with_quote_fallback": {
+    "claim_recall": 1.0,
+    "context_precision": 1.0,
+    "precision": 1.0,
+    "recall": 0.9375,
+    "f1": 0.9375,
+    "faithfulness": 1.0
+  },
+  "fallback_count": 3
+}

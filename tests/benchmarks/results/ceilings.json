@@ -1,0 +1,19 @@
+{
+  "scifact": {
+    "topics": 300,
+    "upper_bounds": {
+      "P_10": 0.113,
+      "recall_10": 1.0,
+      "map_cut_10": 1.0,
+      "ndcg_cut_10": 1.0
+    }
+  },
+  "trec_rag24": {
+    "topics": 301,
+    "upper_bounds": {
+      "ndcg_cut_20": 1.0,
+      "ndcg_cut_100": 1.0,
+      "recall_100": 0.5042749823442654
+    }
+  }
+}

@@ -1,0 +1,331 @@
+[
+  {
+    "id": 0,
+    "query": "Who led the north bridge bearing inspection?",
+    "expected_page": 1,
+    "pages": [
+      1
+    ],
+    "answer": "Maya",
+    "reference": "Maya",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "id": 1,
+    "query": "When was the south bridge bearing inspection scheduled?",
+    "expected_page": 2,
+    "pages": [
+      2
+    ],
+    "answer": "June",
+    "reference": "June",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        2
+      ]
+    ]
+  },
+  {
+    "id": 2,
+    "query": "How long was the north deck closed?",
+    "expected_page": 3,
+    "pages": [
+      3
+    ],
+    "answer": "lasted nine days",
+    "reference": "nine days",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        3
+      ]
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Which closure lasted three days?",
+    "expected_page": 4,
+    "pages": [
+      4
+    ],
+    "answer": "The south bridge deck closure lasted three days in August.",
+    "reference": "the south bridge deck closure",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        4
+      ]
+    ]
+  },
+  {
+    "id": 4,
+    "query": "How many spare pumps were kept in the west tunnel?",
+    "expected_page": 5,
+    "pages": [
+      5
+    ],
+    "answer": "seven",
+    "reference": "seven",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        5
+      ]
+    ]
+  },
+  {
+    "id": 5,
+    "query": "East tunnel pump count",
+    "expected_page": 6,
+    "pages": [
+      6
+    ],
+    "answer": "two",
+    "reference": "two",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        6
+      ]
+    ]
+  },
+  {
+    "id": 6,
+    "query": "Tuesday rainfall at Delta",
+    "expected_page": 7,
+    "pages": [
+      7
+    ],
+    "answer": "82 mm",
+    "reference": "82 mm",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        7
+      ]
+    ]
+  },
+  {
+    "id": 7,
+    "query": "Precipitation measured at Gamma",
+    "expected_page": 8,
+    "pages": [
+      8
+    ],
+    "answer": "averaging",
+    "reference": "28 mm",
+    "complete": false,
+    "correct_claims": [],
+    "support_pages": [],
+    "review": "non-answer",
+    "fallback": {
+      "answer": "Station Gamma recorded rainfall of 28 mm on Tuesday.",
+      "complete": true,
+      "correct_claims": [
+        true
+      ],
+      "support_pages": [
+        [
+          8
+        ]
+      ],
+      "review": "complete source quotation"
+    }
+  },
+  {
+    "id": 8,
+    "query": "Which cabinet holds AX17?",
+    "expected_page": 9,
+    "pages": [
+      9
+    ],
+    "answer": "cabinet C4",
+    "reference": "C4",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        9
+      ]
+    ]
+  },
+  {
+    "id": 9,
+    "query": "AX71 storage location",
+    "expected_page": 10,
+    "pages": [
+      10
+    ],
+    "answer": "cabinet",
+    "reference": "cabinet D9",
+    "complete": false,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        10
+      ]
+    ],
+    "review": "correct but missing cabinet ID"
+  },
+  {
+    "id": 10,
+    "query": "Who endorsed the waterway assessment?",
+    "expected_page": 11,
+    "pages": [
+      11
+    ],
+    "answer": "a).",
+    "reference": "Rina",
+    "complete": false,
+    "correct_claims": [],
+    "support_pages": [],
+    "review": "non-answer",
+    "fallback": {
+      "answer": "The canal survey report was signed by Rina.",
+      "complete": true,
+      "correct_claims": [
+        true
+      ],
+      "support_pages": [
+        [
+          11
+        ]
+      ],
+      "review": "complete source quotation"
+    }
+  },
+  {
+    "id": 11,
+    "query": "Name the person responsible for inspecting bearings on the southern crossing",
+    "expected_page": 2,
+    "pages": [
+      2
+    ],
+    "answer": "Omar",
+    "reference": "Omar",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        2
+      ]
+    ]
+  },
+  {
+    "id": 12,
+    "query": "Duration of shutdown for northern crossing",
+    "expected_page": 3,
+    "pages": [
+      3
+    ],
+    "answer": "a slack",
+    "reference": "nine days",
+    "complete": false,
+    "correct_claims": [],
+    "support_pages": [],
+    "review": "non-answer",
+    "fallback": {
+      "answer": "The north bridge deck closure lasted nine days in July.",
+      "complete": true,
+      "correct_claims": [
+        true
+      ],
+      "support_pages": [
+        [
+          3
+        ]
+      ],
+      "review": "complete source quotation"
+    }
+  },
+  {
+    "id": 13,
+    "query": "Whose signature appears on the canal report?",
+    "expected_page": 11,
+    "pages": [
+      11
+    ],
+    "answer": "Rina",
+    "reference": "Rina",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        11
+      ]
+    ]
+  },
+  {
+    "id": 14,
+    "query": "Which sample was placed in D9?",
+    "expected_page": 10,
+    "pages": [
+      10
+    ],
+    "answer": "AX71",
+    "reference": "AX71",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        10
+      ]
+    ]
+  },
+  {
+    "id": 15,
+    "query": "Road survey signatory",
+    "expected_page": 12,
+    "pages": [
+      12
+    ],
+    "answer": "Arun",
+    "reference": "Arun",
+    "complete": true,
+    "correct_claims": [
+      true
+    ],
+    "support_pages": [
+      [
+        12
+      ]
+    ]
+  }
+]

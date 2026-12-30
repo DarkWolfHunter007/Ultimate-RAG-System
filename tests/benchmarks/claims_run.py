@@ -78,13 +78,14 @@ async def generate(models):
         return rows
 
 
-def score(rows, checkout):
+def score(rows, checkout, reviews=None):
     # Load just the upstream pure metric modules. The package root imports hosted judge clients.
     package = ModuleType("ragchecker")
     package.__path__ = [str(checkout/"ragchecker")]
     sys.modules["ragchecker"] = package
     computation = importlib.import_module("ragchecker.computation")
-    reviews = json.loads((HERE/"reviewed-claims.json").read_text())
+    if reviews is None:
+        reviews = json.loads((HERE/"reviewed-claims.json").read_text())
     if len(rows) != len(reviews):
         raise ValueError("Review coverage mismatch")
     values = []

@@ -10,6 +10,38 @@ python -m pip install -r tests/benchmarks/requirements.txt
 
 Tests used Python 3.12 on CPU. The quantized ONNX files target x86 AVX2. The standard runtime archive excludes this directory.
 
+## Development targets after v1.5.0
+
+Use these as project goals. Each row compares a specific configuration with a baseline. These experiments leave runtime model defaults unchanged.
+
+| Measure | Baseline | Candidate | Goal | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| SciFact Recall@10 | 84.27% | 84.22% | 85% | Miss |
+| SciFact nDCG@10 | 0.69136 | 0.70921 | 0.70 | Pass |
+| Complete answers on 16 development questions | 7/16 | 12/16 | 75% | Pass |
+| TREC nDCG@20 | 0.32347 | 0.32732 | Beat supplied order | Small gain |
+| TREC nDCG@100 | 0.24574 | 0.24964 | Beat supplied order | Small gain |
+| TREC Recall@100 | 13.08% | 13.23% | Beat supplied order | Small gain |
+
+A uniform 90% threshold is impossible. Under the [published judgments and fixed cutoffs](results/ceilings.json), even a perfect ranking reaches at most 11.30% mean SciFact Precision@10 and 50.43% mean TREC Recall@100. Some queries have fewer than ten relevant documents, while others have more than 100. The TREC ceiling ignores candidate pool restrictions.
+
+* [SciFact](results/bge.json) compares equal-weight BM25 hybrids without MMR. Replacing MiniLM with quantized BGE-small-en-v1.5 improved ranking and MAP@10 (0.63717 to 0.66129). Precision@10 stayed at 9.40%. The harness uses normalized CLS vectors, a query instruction and 256 tokens. The report also records dense-only and alternative fusion settings.
+* [TREC](trec_candidate.json) applies a bounded boost for term coverage, early matches and consecutive query terms to the supplied order on 301 topics. This measures reranking within an existing pool. Small gains may be noise.
+* [QA](qa_results.json) uses BGE hybrid retrieval at weight 0.65 with one page and FLAN-T5-small. Correct page retrieval rose from 13 to 16. Manual labels scored with RAGChecker gave 81.25% answer precision and faithfulness and 75% recall and F1. A separate experiment quoted the whole short source when the answer was absent verbatim. It changed three responses and reached 15/16 complete. We designed that rule after inspecting these answers, so it needs fresh questions before adoption. Changed predictions require new [claim labels](qa_reviewed.json).
+
+Run the following in the test environment. Keep the existing benchmark data and scores separate from production indexes.
+
+```bash
+bash tests/benchmarks/prepare.sh beir
+bash tests/benchmarks/prepare.sh bge
+python tests/benchmarks/bge_run.py data/benchmarks/beir
+bash tests/benchmarks/prepare.sh trec
+python tests/benchmarks/trec_candidate.py data/benchmarks/trec
+python tests/benchmarks/ceilings.py data/benchmarks/beir/scifact/qrels/test.tsv data/benchmarks/trec/qrels.txt
+bash tests/benchmarks/prepare.sh claims
+python tests/benchmarks/qa_semantic.py data/benchmarks/beir data/benchmarks/flan data/benchmarks/ragchecker-src
+```
+
 ## 1. BEIR SciFact retrieval
 
 ```bash
