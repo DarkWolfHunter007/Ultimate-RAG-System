@@ -20,7 +20,7 @@ class BM25Engine:
             return
 
         corpus_tokens = [self._tokenize(c["content"]) for c in chunks]
-        self.bm25 = BM25Okapi(corpus_tokens)
+        self.bm25 = BM25Okapi(corpus_tokens) if any(corpus_tokens) else None
 
     def search(self, query: str, top_k: int = 20) -> list[dict[str, Any]]:
         if not self.bm25 or not self.chunks:

@@ -7,6 +7,8 @@ from typing import Any
 
 import fitz  # PyMuPDF
 
+from ingestion.oxr import recognize
+
 logger = logging.getLogger(__name__)
 
 
@@ -14,20 +16,40 @@ def parse_file(file_path: str, filename: str) -> list[dict[str, Any]]:
     ext = os.path.splitext(filename)[1].lower()
     if ext == ".pdf":
         return _parse_pdf(file_path, filename)
-    elif ext in [".docx", ".doc"]:
+    if ext in {".png", ".jpg", ".jpeg"}:
+        with fitz.open(file_path) as doc:
+            text = _ocr_page(doc[0])
+        return [{"content": text, "metadata": {"source": filename, "page": 1,
+                 "type": "image", "ocr": "OXR-1.0"}}] if text else []
+    if ext == ".docx":
         return _parse_docx(file_path, filename)
-    else:
+    if ext in {".txt", ".md"}:
         return _parse_text(file_path, filename)
+    raise ValueError("Unsupported format. Convert legacy Word files to .docx.")
+
+
+def _ocr_page(page: fitz.Page) -> str:
+    # Bound rendered PNG dimensions even for large engineering drawings.
+    scale = min(200 / 72, 4096 / max(page.rect.width, page.rect.height))
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB)
+    return recognize(pix.tobytes("png"), page.number + 1)
 
 
 def _parse_pdf(file_path: str, filename: str) -> list[dict[str, Any]]:
-    doc = fitz.open(file_path)
+    with fitz.open(file_path) as doc:
+        if doc.needs_pass:
+            raise ValueError("Unlock the PDF before uploading.")
+        return _pdf_pages(doc, filename)
+
+
+def _pdf_pages(doc: fitz.Document, filename: str) -> list[dict[str, Any]]:
+    flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
     pages = []
     all_doc_sizes = []
 
     # Pass 1: Character-weighted font size collection
     for page in doc:
-        for b in page.get_text("dict").get("blocks", []):
+        for b in page.get_text("dict", flags=flags).get("blocks", []):
             for line in b.get("lines", []):
                 for span in line.get("spans", []):
                     txt = span.get("text", "").strip()
@@ -49,7 +71,7 @@ def _parse_pdf(file_path: str, filename: str) -> list[dict[str, Any]]:
 
     # Pass 2: Extract text blocks, tagging outlier-size lines as headings
     for i, page in enumerate(doc):
-        blocks = page.get_text("dict").get("blocks", [])
+        blocks = page.get_text("dict", flags=flags).get("blocks", [])
         lines = []
         for b in blocks:
             block_text = ""
@@ -71,10 +93,14 @@ def _parse_pdf(file_path: str, filename: str) -> list[dict[str, Any]]:
                 lines.append(block_text.strip())
 
         full_page_text = "\n\n".join(lines).strip()
+        metadata = {"source": filename, "page": i + 1, "type": "pdf"}
+        if not full_page_text and (page.get_image_info() or page.get_drawings()):
+            full_page_text = _ocr_page(page)
+            metadata["ocr"] = "OXR-1.0"
         if full_page_text:
             pages.append({
                 "content": full_page_text,
-                "metadata": {"source": filename, "page": i + 1, "type": "pdf"}
+                "metadata": metadata
             })
     return pages
 
@@ -157,7 +183,7 @@ def _parse_docx(file_path: str, filename: str) -> list[dict[str, Any]]:
     except Exception as e:
         logger.warning(f"Stdlib Word XML fallback failed for '{filename}': {e}")
 
-    return _parse_text(file_path, filename)
+    raise ValueError("Unreadable or empty Word document.")
 
 
 def _parse_text(file_path: str, filename: str) -> list[dict[str, Any]]:

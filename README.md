@@ -56,7 +56,7 @@ graph TD
    - **ChatGPT-style word-by-word SSE token streaming** via `/api/query/stream`.
 
 2. **Multi-Format Document Parsing**:
-   - Supports `PDF`, Word (`.docx`), Markdown (`.md`), and Text (`.txt`) files.
+   - Supports `PDF`, PNG, JPEG, Word (`.docx`), Markdown (`.md`), and Text (`.txt`) files.
    - **PDF Structural Parsing**: Character-weighted document modal font-size baseline with median fallback for cover pages. Newline-joined lines preserve list items, Markdown tables, and paragraph structure.
    - **DOCX Structural Parsing**: Heading style awareness, bidirectional table caption binding, and cross-row cell identity (`id(cell)`) deduplication.
    - Zero-dependency stdlib fallback for `.docx` parsing via `zipfile` and `xml.etree`.
@@ -157,10 +157,51 @@ Open your browser and navigate to:
 http://localhost:8000
 ```
 
-### 4. Running the Test Suite
-Run the zero-dependency unittest suite:
+#### OCR for scanned pages and images
+
+The app calls [SoMarkAI/OXR-1.0](https://huggingface.co/SoMarkAI/OXR-1.0)
+for PNG/JPEG uploads and PDF pages with images or drawings but no native
+text. A page with selectable text (even just a page number) uses native
+extraction. Blank pages are skipped. OCR runs page by page, retaining PDF
+page numbers. An unavailable service fails the file before indexing.
+
+Run the official OXR service on a Linux NVIDIA BF16 GPU host (24 GB VRAM
+minimum for low concurrency, CUDA 13 compatible driver, NVIDIA Container
+Toolkit, Docker and Hugging Face CLI). These commands use port 8001 to
+keep port 8000 available for the RAG server.
+
 ```bash
-python tests/test_pipeline.py
+git clone https://github.com/SoMarkAI/OXR.git
+cd OXR
+hf download SoMarkAI/OXR-1.0 --local-dir ./models/OXR-1.0
+docker build -f docker/Dockerfile.allinone -t oxr-1.0 .
+docker run --rm --gpus all --ipc=host -p 127.0.0.1:8001:8000 \
+  -v "$PWD/models/OXR-1.0:/models/oxr-model:ro" oxr-1.0
+```
+
+The default is `OXR_BASE_URL=http://127.0.0.1:8001/v1`. For a different
+trusted service, set this variable before starting the RAG app. Include
+the version prefix and omit `/parse/sync`. The optional `OXR_API_KEY`
+defaults to `dummy`. The endpoint receives rendered page images. Keep it
+private. No public API fallback is enabled.
+
+From the RAG project root, verify the running model with a synthetic scan
+before uploading documents:
+
+```bash
+OXR_LIVE_TEST=1 python -m unittest discover -s tests -p test_ocr.py -k live
+```
+
+Existing documents are not reprocessed automatically. To compare OCR
+results without removing a previous upload, use a new filename. A duplicate
+name is rejected. If embedding dimensions change, switch back to the
+original model or back up source files before clearing and rebuilding.
+Clearing the corpus also deletes uploaded files.
+
+### 4. Running the Test Suite
+After installing requirements, run the tests from the project root:
+```bash
+python -m unittest discover -s tests -v
 ```
 
 ### 5. Running the Retrieval Evaluation Benchmark

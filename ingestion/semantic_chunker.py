@@ -120,7 +120,6 @@ class SemanticChunker:
             meta = page["metadata"]
             source_raw = str(meta.get("source", "doc"))
             clean_source = re.sub(r'[^a-zA-Z0-9_-]', '_', source_raw)
-            is_markdown = meta.get("type") == "text" and source_raw.lower().endswith(".md")
 
             raw_blocks = [p.strip() for p in re.split(r'\n\s*\n', content) if p.strip()]
             current_sentences: list[str] = []
@@ -141,18 +140,15 @@ class SemanticChunker:
                 return self._create_child_chunks(pid, parent_text, pmeta)
 
             for block in raw_blocks:
-                is_heading = block.startswith("#")
-                if not is_heading and is_markdown:
-                    is_heading = len(block.split()) < 8 and not block.endswith(".")
-
-                if is_heading:
-                    current_heading = block.lstrip("#").strip()
+                heading = re.match(r"^#{1,6}\s+([^\n]+)", block)
+                if heading:
                     if current_sentences:
                         all_chunks.extend(_emit_parent(current_sentences, global_parent_id, current_heading, current_word_count))
                         global_parent_id += 1
                         current_sentences = []
                         current_word_count = 0
-                    continue
+                    current_heading = heading.group(1).strip()
+                    # Keep the heading searchable, including title-only scans.
 
                 if block.startswith("|") or block.startswith("```"):
                     if current_sentences:

@@ -58,6 +58,7 @@ class VectorIndexer:
         documents = [c["content"] for c in chunks]
         metadatas = [
             {
+                **({"ocr": c["metadata"]["ocr"]} if "ocr" in c["metadata"] else {}),
                 "source": str(c["metadata"].get("source", "")),
                 "page": int(c["metadata"].get("page", 1)),
                 "chunk_index": int(c["metadata"].get("chunk_index", 0)),
@@ -73,11 +74,11 @@ class VectorIndexer:
             self.collection.add(ids=ids, documents=documents, metadatas=metadatas, **kwargs)
         except Exception as e:
             if "dimension" in str(e).lower():
-                logger.warning(f"Embedding dimension mismatch during add_chunks ({e}). Recreating collection with new dimension and retrying...")
-                self.recreate_collection()
-                self.collection.add(ids=ids, documents=documents, metadatas=metadatas, **kwargs)
-            else:
-                raise e
+                raise ValueError(
+                    "Embedding dimensions differ from the existing index. Restore the original "
+                    "embedding model or rebuild the corpus explicitly."
+                ) from e
+            raise
 
     def search_vector(self, query_text: str, top_k: int = 20, query_embedding: Optional[list[float]] = None) -> list[dict[str, Any]]:
         if self.count() == 0:

@@ -1006,8 +1006,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (res.ok) {
         const data = await res.json();
-        if (uploadStatus) uploadStatus.innerText = `✅ ${data.message}`;
-        showToast(data.message, "success");
+        const errors = data.errors || [];
+        const message = [data.message, ...errors].join("\n");
+        if (uploadStatus) uploadStatus.innerText = (errors.length ? "⚠️ " : "✅ ") + message;
+        showToast(message, errors.length ? "error" : "success");
         loadStats();
         loadDocuments();
       } else {

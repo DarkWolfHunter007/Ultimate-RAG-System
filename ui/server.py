@@ -1,5 +1,6 @@
 import os
 import shutil
+import tempfile
 import time
 import logging
 import asyncio
@@ -49,6 +50,7 @@ async def detect_and_store_embedding_dimension() -> Optional[int]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    bm25_engine.index_chunks(vector_indexer.get_all_chunks())
     await detect_and_store_embedding_dimension()
     yield
 
@@ -260,7 +262,6 @@ async def list_documents():
         src = str(meta.get("source", ""))
         if src:
             base_name = os.path.basename(src)
-            chunk_counts[src] = chunk_counts.get(src, 0) + 1
             chunk_counts[base_name] = chunk_counts.get(base_name, 0) + 1
 
     docs = []
@@ -280,9 +281,20 @@ async def list_documents():
     return docs
 
 
+def _document_path(filename: str) -> str:
+    if not filename or filename in {".", ".."} or "/" in filename or "\\" in filename or "\x00" in filename:
+        raise ValueError("Invalid document filename.")
+    return os.path.join(DOCUMENTS_DIR, filename)
+
+
 @app.delete("/api/documents/{filename}")
 async def delete_document(filename: str):
-    fpath = os.path.join(DOCUMENTS_DIR, filename)
+    if _upload_lock.locked():
+        raise HTTPException(409, "Wait for the current upload to finish.")
+    try:
+        fpath = _document_path(filename)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if os.path.exists(fpath):
         try:
             os.remove(fpath)
@@ -303,6 +315,8 @@ async def delete_document(filename: str):
 
 @app.post("/api/clear")
 async def clear_index():
+    if _upload_lock.locked():
+        raise HTTPException(409, "Wait for the current upload to finish.")
     vector_indexer.clear()
     bm25_engine.index_chunks([])
     if os.path.exists(DOCUMENTS_DIR):
@@ -333,111 +347,124 @@ async def get_upload_status():
 @app.post("/api/upload")
 async def upload_documents(files: list[UploadFile] = File(...)):
     async with _upload_lock:
-        initial_tier, initial_chunks = adaptive_engine.get_corpus_tier()
+        try:
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(DOCUMENTS_DIR)) as staging:
+                return await _process_upload(files, staging)
+        finally:
+            chunking_status["active"] = False
 
-        file_items = [
-            {"filename": f.filename, "status": "Queued", "percent": 0, "chunks": 0}
-            for f in files
-        ]
 
-        chunking_status.update({
-            "active": True,
-            "total_chunks": initial_chunks,
-            "corpus_tier": initial_tier,
-            "files": file_items
-        })
+async def _process_upload(files: list[UploadFile], staging: str):
+    initial_tier, initial_chunks = adaptive_engine.get_corpus_tier()
 
-        chunker = SemanticChunker(chunk_size=350, chunk_overlap=40)
-        total_indexed_chunks = 0
-        successful_files = 0
-        errors = []
+    file_items = [
+        {"filename": f.filename, "status": "Queued", "percent": 0, "chunks": 0}
+        for f in files
+    ]
 
-        BATCH_SIZE = 20
+    chunking_status.update({
+        "active": True,
+        "total_chunks": initial_chunks,
+        "corpus_tier": initial_tier,
+        "files": file_items
+    })
 
-        for idx, file in enumerate(files):
-            file_path = os.path.join(DOCUMENTS_DIR, file.filename)
-            file_items[idx]["status"] = "Saving..."
-            file_items[idx]["percent"] = 15
+    chunker = SemanticChunker(chunk_size=350, chunk_overlap=40)
+    total_indexed_chunks = 0
+    successful_files = 0
+    errors = []
 
+    BATCH_SIZE = 20
+
+    for idx, file in enumerate(files):
+        file_items[idx]["status"] = "Saving..."
+        file_items[idx]["percent"] = 15
+
+        try:
+            destination = _document_path(file.filename)
+            if os.path.lexists(destination):
+                raise ValueError("Already uploaded. Rename it or delete the existing document first.")
+            file_path = os.path.join(staging, file.filename)
+            with open(file_path, "wb") as buffer:
+                await asyncio.to_thread(shutil.copyfileobj, file.file, buffer)
+
+            file_items[idx]["status"] = "Parsing / OCR..."
+            file_items[idx]["percent"] = 40
+
+            parsed_pages = await asyncio.to_thread(parse_file, file_path, file.filename)
+            file_chunks = chunker.chunk_documents(parsed_pages)
+
+            if not file_chunks:
+                raise ValueError("No indexable text found.")
+
+            file_items[idx]["chunks"] = len(file_chunks)
+            file_items[idx]["status"] = f"Embedding {len(file_chunks)} chunks..."
+            file_items[idx]["percent"] = 60
+
+            file_embeddings = []
+            chunk_texts = [c["content"] for c in file_chunks]
+
+            for i in range(0, len(chunk_texts), BATCH_SIZE):
+                batch_texts = chunk_texts[i:i + BATCH_SIZE]
+                try:
+                    batch_embs = await adaptive_engine.model_router.generate_embeddings(batch_texts)
+                    if batch_embs and isinstance(batch_embs, list):
+                        file_embeddings.extend(batch_embs)
+                except Exception as batch_err:
+                    logger.warning(f"Micro-batch embedding error for file '{file.filename}' ({batch_err}).")
+
+                processed = min(i + BATCH_SIZE, len(chunk_texts))
+                emb_percent = int(60 + (processed / len(chunk_texts)) * 35)
+                file_items[idx]["percent"] = emb_percent
+                file_items[idx]["status"] = f"Embedding ({processed}/{len(chunk_texts)} chunks)"
+
+            if len(file_embeddings) != len(file_chunks):
+                raise RuntimeError(
+                    f"Embedding generation incomplete ({len(file_embeddings)}/{len(file_chunks)} embeddings generated). "
+                    f"Please check your API key or active embedding provider settings."
+                )
+
+            vector_indexer.add_chunks(file_chunks, embeddings=file_embeddings)
             try:
-                with open(file_path, "wb") as buffer:
-                    shutil.copyfileobj(file.file, buffer)
+                os.replace(file_path, destination)
+            except OSError:
+                vector_indexer.delete_by_source(file.filename)
+                raise
 
-                file_items[idx]["status"] = "Chunking..."
-                file_items[idx]["percent"] = 40
+            total_indexed_chunks += len(file_chunks)
+            successful_files += 1
+            file_items[idx]["percent"] = 100
+            file_items[idx]["status"] = "Indexed"
 
-                parsed_pages = parse_file(file_path, file.filename)
-                file_chunks = chunker.chunk_documents(parsed_pages)
+            current_tier, current_chunks = adaptive_engine.get_corpus_tier()
+            chunking_status["total_chunks"] = current_chunks
+            chunking_status["corpus_tier"] = current_tier
 
-                if not file_chunks:
-                    file_items[idx]["status"] = "Empty"
-                    file_items[idx]["percent"] = 100
-                    continue
+        except Exception as file_err:
+            logger.error(f"Error processing file '{file.filename}': {file_err}")
+            errors.append(f"{file.filename}: {str(file_err)}")
+            file_items[idx]["status"] = "Error"
+            file_items[idx]["percent"] = 100
 
-                file_items[idx]["chunks"] = len(file_chunks)
-                file_items[idx]["status"] = f"Embedding {len(file_chunks)} chunks..."
-                file_items[idx]["percent"] = 60
+    if successful_files > 0:
+        all_existing = vector_indexer.get_all_chunks()
+        bm25_engine.index_chunks(all_existing)
 
-                file_embeddings = []
-                chunk_texts = [c["content"] for c in file_chunks]
+    final_tier, final_chunks = adaptive_engine.get_corpus_tier()
 
-                for i in range(0, len(chunk_texts), BATCH_SIZE):
-                    batch_texts = chunk_texts[i:i + BATCH_SIZE]
-                    try:
-                        batch_embs = await adaptive_engine.model_router.generate_embeddings(batch_texts)
-                        if batch_embs and isinstance(batch_embs, list):
-                            file_embeddings.extend(batch_embs)
-                    except Exception as batch_err:
-                        logger.warning(f"Micro-batch embedding error for file '{file.filename}' ({batch_err}).")
+    msg = f"Successfully processed {successful_files}/{len(files)} files ({total_indexed_chunks} chunks)."
+    if errors:
+        msg += f" (Skipped {len(errors)} files due to errors)."
 
-                    processed = min(i + BATCH_SIZE, len(chunk_texts))
-                    emb_percent = int(60 + (processed / len(chunk_texts)) * 35)
-                    file_items[idx]["percent"] = emb_percent
-                    file_items[idx]["status"] = f"Embedding ({processed}/{len(chunk_texts)} chunks)"
+    chunking_status["total_chunks"] = final_chunks
+    chunking_status["corpus_tier"] = final_tier
 
-                if len(file_embeddings) != len(file_chunks):
-                    raise RuntimeError(
-                        f"Embedding generation incomplete ({len(file_embeddings)}/{len(file_chunks)} embeddings generated). "
-                        f"Please check your API key or active embedding provider settings."
-                    )
-
-                vector_indexer.add_chunks(file_chunks, embeddings=file_embeddings)
-
-                total_indexed_chunks += len(file_chunks)
-                successful_files += 1
-                file_items[idx]["percent"] = 100
-                file_items[idx]["status"] = "Indexed"
-
-                current_tier, current_chunks = adaptive_engine.get_corpus_tier()
-                chunking_status["total_chunks"] = current_chunks
-                chunking_status["corpus_tier"] = current_tier
-
-            except Exception as file_err:
-                logger.error(f"Error processing file '{file.filename}': {file_err}")
-                errors.append(f"{file.filename}: {str(file_err)}")
-                file_items[idx]["status"] = "Error"
-                file_items[idx]["percent"] = 100
-
-        if successful_files > 0:
-            all_existing = vector_indexer.get_all_chunks()
-            bm25_engine.index_chunks(all_existing)
-
-        final_tier, final_chunks = adaptive_engine.get_corpus_tier()
-
-        msg = f"Successfully processed {successful_files}/{len(files)} files ({total_indexed_chunks} chunks)."
-        if errors:
-            msg += f" (Skipped {len(errors)} files due to errors)."
-
-        chunking_status["active"] = False
-        chunking_status["total_chunks"] = final_chunks
-        chunking_status["corpus_tier"] = final_tier
-
-        return {
-            "message": msg,
-            "total_chunks": final_chunks,
-            "corpus_tier": final_tier,
-            "errors": errors
-        }
+    return {
+        "message": msg,
+        "total_chunks": final_chunks,
+        "corpus_tier": final_tier,
+        "errors": errors
+    }
 
 
 class CreateChatRequest(BaseModel):
